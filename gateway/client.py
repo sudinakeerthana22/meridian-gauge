@@ -1,0 +1,234 @@
+"""The gateway's client: one for every model, whether it calls a host directly or goes through
+the LiteLLM proxy (see gateway/README.md).
+
+Every client offers the method the coding agent already uses:
+
+    reply = client.chat(messages, tools)
+
+and returns a GatewayReply (a ModelReply plus the time taken). What it adds on top of the
+proxy or host:
+  - waits out rate limits and brief host errors (gateway/retry.py), and stops at once when a
+    daily allowance is used up,
+  - rejects a reply from a different model than the one asked for,
+  - works out cost from the config's prices,
+  - writes one line per call to gateway_calls.jsonl (never message text, never keys).
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+from urllib.parse import urlparse
+
+from .retry import call_with_retries, is_daily_quota
+from .types import EmptyReply, ModelReply, ToolCall
+
+
+# ---------- errors ----------
+
+class GatewayError(Exception):
+    """Base class: every gateway error says which model and what went wrong."""
+
+
+class UnknownModelError(GatewayError):
+    pass
+
+
+class MissingKeyError(GatewayError):
+    pass
+
+
+class WrongModelError(GatewayError):
+    """The host answered with a different model than the one we asked for."""
+
+
+class HostError(GatewayError):
+    """The host failed, and retrying did not help (or was not worth trying)."""
+
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+# ---------- the reply ----------
+
+@dataclass
+class GatewayReply(ModelReply):
+    """A ModelReply plus timing. It still works anywhere a ModelReply does."""
+    seconds: float = 0.0          # time the host took, not counting waits
+    waited_seconds: float = 0.0   # time spent waiting out rate limits during this call
+
+
+# ---------- helpers ----------
+
+def normalize_model_name(name: str) -> str:
+    """Make two spellings of the same model comparable.
+
+    Lowercase; drop a provider prefix ("qwen/qwen3.8-27b" -> "qwen3.8-27b"); drop a tag after a
+    colon ("...:free"); drop a trailing date stamp ("claude-x-20260101"). Nothing else is
+    forgiven, so a different size or version still counts as a different model.
+    """
+    n = (name or "").strip().lower()
+    n = n.split("/")[-1]
+    n = n.split(":")[0]
+    return re.sub(r"-\d{8}$", "", n)
+
+
+def host_label(base_url: str, override: str | None = None) -> str:
+    """A short host name for attempt.json: "groq", "openrouter", "runpod", "localhost"."""
+    if override:
+        return override
+    hostname = urlparse(base_url or "").hostname or ""
+    parts = hostname.split(".")
+    return parts[-2] if len(parts) >= 2 else (hostname or "unknown")
+
+
+def price(tokens_in: int, tokens_out: int, price_in_per_m: float, price_out_per_m: float) -> float:
+    return (tokens_in * price_in_per_m + tokens_out * price_out_per_m) / 1_000_000
+
+
+# ---------- the client ----------
+
+class GatewayClient:
+    """Talks to one model through any OpenAI-compatible address: a host directly, or the
+    LiteLLM proxy. `cfg` is the model's entry under models: in config.yaml."""
+
+    def __init__(self, name: str, cfg: dict, api_key: str, *, endpoint_url: str | None = None,
+                 request_model: str | None = None, request_timeout: float = 600,
+                 retry_wait_seconds: float = 300, log_path: str | Path | None = None,
+                 on_retry: Callable[[Exception, float], None] | None = None,
+                 sleep: Callable[[float], None] = time.sleep,
+                 clock: Callable[[], float] = time.monotonic,
+                 make_openai: Callable[..., object] | None = None):
+        self.model_name = name                          # the config name, e.g. "qwen3.8-27b"
+        self.api_model = cfg.get("model", name)         # the id the host knows it by
+        self.request_model = request_model or self.api_model   # what we put in the request
+        self.base_url = cfg.get("base_url", "")         # the model's own host (for the host label)
+        self.endpoint_url = endpoint_url or self.base_url      # where requests actually go
+        self.host = host_label(self.base_url, cfg.get("host")) if self.base_url or cfg.get("host") else "litellm"
+        self.price_in_per_m = float(cfg.get("price_in_per_m", 0) or 0)
+        self.price_out_per_m = float(cfg.get("price_out_per_m", 0) or 0)
+        self.temperature = cfg.get("temperature")
+        self.retry_wait_seconds = retry_wait_seconds
+        self.log_path = Path(log_path) if log_path else None
+        self.on_retry = on_retry
+        self._sleep = sleep
+        self._clock = clock
+        self._api_key = api_key or ""
+        self.waited_seconds = 0.0  # total over the client's life; the agent subtracts it from its time limit
+
+        # Names a reply may carry. Through the proxy, the served name can be either the model's
+        # own id or the proxy's alias (the config name); anything else is a different model.
+        self._accepted = {normalize_model_name(self.api_model)}
+        if endpoint_url:
+            self._accepted.add(normalize_model_name(self.request_model))
+
+        if make_openai is None:
+            from openai import OpenAI  # imported here so tests do not need the package
+            make_openai = OpenAI
+        # Retries are done by call_with_retries, which waits longer than the library would.
+        self._client = make_openai(base_url=self.endpoint_url, api_key=api_key or "none",
+                                   timeout=request_timeout, max_retries=0)
+
+    # -- the one method callers use --
+    def chat(self, messages: list[dict], tools: list[dict]) -> GatewayReply:
+        waited_this_call = 0.0
+
+        def note_wait(error: Exception, wait: float) -> None:
+            nonlocal waited_this_call
+            waited_this_call += wait
+            self.waited_seconds += wait
+            if self.on_retry:
+                self.on_retry(error, wait)
+
+        started = self._clock()
+        try:
+            message, calls, tin, tout, served = call_with_retries(
+                lambda: self._request(messages, tools), self.retry_wait_seconds,
+                sleep=self._sleep, on_retry=note_wait)
+        except Exception as e:
+            elapsed = self._clock() - started
+            err = self._wrap(e)
+            self._log(ok=False, seconds=max(elapsed - waited_this_call, 0.0),
+                      waited=waited_this_call, error=str(err))
+            raise err from e
+
+        seconds = max(self._clock() - started - waited_this_call, 0.0)
+        unverified = not served
+        if served and normalize_model_name(served) not in self._accepted:
+            err = WrongModelError(
+                f"asked {self.host} for '{self.api_model}' (config name '{self.model_name}') "
+                f"but '{served}' answered; the reply was rejected")
+            self._log(ok=False, seconds=seconds, waited=waited_this_call, served=served,
+                      tokens_in=tin, tokens_out=tout, error=str(err))
+            raise err
+
+        cost = price(tin, tout, self.price_in_per_m, self.price_out_per_m)
+        self._log(ok=True, seconds=seconds, waited=waited_this_call, served=served,
+                  tokens_in=tin, tokens_out=tout, cost=cost, unverified=unverified)
+        return GatewayReply(message=message, tool_calls=calls, tokens_in=tin, tokens_out=tout,
+                            cost_usd=cost, model_served=served, seconds=seconds,
+                            waited_seconds=waited_this_call)
+
+    # -- internals --
+    def _request(self, messages: list[dict], tools: list[dict]):
+        kwargs = {"model": self.request_model, "messages": messages}
+        if tools:
+            kwargs["tools"] = tools
+        if self.temperature is not None:
+            kwargs["temperature"] = self.temperature
+        r = self._client.chat.completions.create(**kwargs)
+        if not r.choices:
+            raise EmptyReply("the host sent no reply")
+        msg = r.choices[0].message
+
+        calls = [ToolCall(id=tc.id, name=tc.function.name, arguments=tc.function.arguments or "")
+                 for tc in (getattr(msg, "tool_calls", None) or [])]
+        message: dict = {"role": "assistant", "content": msg.content or ""}
+        if calls:
+            message["tool_calls"] = [
+                {"id": c.id, "type": "function",
+                 "function": {"name": c.name, "arguments": c.arguments}} for c in calls]
+        usage = getattr(r, "usage", None)
+        tin = getattr(usage, "prompt_tokens", 0) or 0
+        tout = getattr(usage, "completion_tokens", 0) or 0
+        return message, calls, tin, tout, getattr(r, "model", "") or ""
+
+    def _redact(self, text: str) -> str:
+        return text.replace(self._api_key, "***") if self._api_key else text
+
+    def _wrap(self, e: Exception) -> Exception:
+        if isinstance(e, GatewayError):
+            return e
+        why = "daily quota used up" if is_daily_quota(e) else f"{type(e).__name__}: {e}"
+        return HostError(
+            self._redact(f"{self.host} failed for model '{self.model_name}' ({why})"),
+            status_code=getattr(e, "status_code", None))
+
+    def _log(self, ok: bool, seconds: float, waited: float, served: str = "",
+             tokens_in: int = 0, tokens_out: int = 0, cost: float = 0.0,
+             unverified: bool = False, error: str = "") -> None:
+        if not self.log_path:
+            return
+        line = {
+            "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "model_requested": self.model_name, "model_served": served, "host": self.host,
+            "ok": ok, "tokens_in": tokens_in, "tokens_out": tokens_out,
+            "cost_usd": round(cost, 6), "seconds": round(seconds, 3),
+            "waited_seconds": round(waited, 3),
+        }
+        if unverified:
+            line["served_unverified"] = True  # the host did not say which model answered
+        if error:
+            line["error"] = self._redact(error)
+        try:
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.log_path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+        except OSError as e:  # a log problem must never lose a model reply
+            print(f"gateway: could not write {self.log_path}: {e}", file=sys.stderr)

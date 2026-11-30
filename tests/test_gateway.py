@@ -1,0 +1,389 @@
+"""Tests for the model gateway. No internet, no API keys, no openai or anthropic package needed:
+a stand-in host answers instead."""
+import json
+from types import SimpleNamespace as NS
+
+import pytest
+
+from coding_agent import ModelReply as AgentModelReply
+from gateway.litellm_config import make_litellm_config
+from gateway.types import ModelReply
+from gateway import (Gateway, GatewayError, HostError, MissingKeyError, UnknownModelError,
+                     WrongModelError, load_dotenv, normalize_model_name)
+
+
+# ---------- stand-in hosts ----------
+
+class HostFailure(Exception):
+    def __init__(self, status_code, text="failed"):
+        super().__init__(text)
+        self.status_code = status_code
+
+
+def reply(content="hello", model="qwen3.8-27b", tin=100, tout=20, tool_calls=None):
+    msg = NS(content=content, tool_calls=tool_calls)
+    return NS(choices=[NS(message=msg)], usage=NS(prompt_tokens=tin, completion_tokens=tout),
+              model=model)
+
+
+class FakeOpenAI:
+    """Replays the given items in order (an Exception item is raised). Remembers what it was asked."""
+    def __init__(self, items, **init_kwargs):
+        self.items, self.init_kwargs, self.requests = list(items), init_kwargs, []
+        self.chat = NS(completions=NS(create=self._create))
+
+    def _create(self, **kwargs):
+        self.requests.append(kwargs)
+        item = self.items.pop(0) if len(self.items) > 1 else self.items[0]
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def factory(items, store=None):
+    def make(**kwargs):
+        fake = FakeOpenAI(items, **kwargs)
+        if store is not None:
+            store.append(fake)
+        return fake
+    return make
+
+
+CONFIG = {
+    "run_dir": None,
+    "budgets": {"max_retry_wait_seconds": 30},
+    "models": {
+        "qwen3.8-27b": {"base_url": "https://api.groq.com/openai/v1", "api_key_env": "GROQ_KEY",
+                        "model": "qwen/qwen3.8-27b", "price_in_per_m": 1.0, "price_out_per_m": 2.0,
+                        "temperature": 0.6},
+        "gemma": {"base_url": "https://openrouter.ai/api/v1", "api_key_env": "OR_KEY",
+                  "model": "google/gemma-4-31b-it:free"},
+        "local": {"base_url": "http://localhost:11434/v1", "model": "llama3.2"},
+    },
+}
+MESSAGES = [{"role": "user", "content": "hi"}]
+
+
+@pytest.fixture(autouse=True)
+def keys(monkeypatch):
+    monkeypatch.setenv("GROQ_KEY", "FAKE-groq-key")
+    monkeypatch.setenv("OR_KEY", "FAKE-or-key")
+
+
+def no_sleep(_):
+    pass
+
+
+# ---------- normal use ----------
+
+def test_reply_has_tokens_cost_served_model_and_matches_the_agent_interface():
+    gw = Gateway(CONFIG)
+    c = gw.get_client("qwen3.8-27b", make_openai=factory([reply(model="qwen/qwen3.8-27b")]))
+    r = c.chat(MESSAGES, [])
+    assert isinstance(r, ModelReply) and isinstance(r, AgentModelReply)   # the agent can use it as is
+    assert (r.tokens_in, r.tokens_out) == (100, 20)
+    assert r.cost_usd == pytest.approx((100 * 1.0 + 20 * 2.0) / 1e6)
+    assert r.model_served == "qwen/qwen3.8-27b"
+    assert r.message == {"role": "assistant", "content": "hello"}
+    assert c.model_name == "qwen3.8-27b"                  # the loop records this as model_requested
+
+
+def test_tool_calls_are_passed_through_as_the_model_sent_them():
+    tc = NS(id="c1", function=NS(name="run", arguments='{"command": "ls"}'))
+    c = Gateway(CONFIG).get_client("qwen3.8-27b", make_openai=factory(
+        [reply(content=None, model="qwen3.8-27b", tool_calls=[tc])]))
+    r = c.chat(MESSAGES, [{"type": "function", "function": {"name": "run"}}])
+    assert [(t.id, t.name, t.arguments) for t in r.tool_calls] == [("c1", "run", '{"command": "ls"}')]
+    assert r.message["tool_calls"][0]["function"]["arguments"] == '{"command": "ls"}'
+
+
+def test_two_hosts_work_by_changing_only_the_model_name():
+    made = []
+    gw = Gateway(CONFIG)
+    for name, served in (("qwen3.8-27b", "qwen/qwen3.8-27b"), ("gemma", "google/gemma-4-31b-it:free")):
+        r = gw.get_client(name, make_openai=factory([reply(model=served)], made)).chat(MESSAGES, [])
+        assert r.model_served == served                    # identical call, different model name
+    assert made[0].init_kwargs["base_url"] == "https://api.groq.com/openai/v1"
+    assert made[1].init_kwargs["base_url"] == "https://openrouter.ai/api/v1"
+    assert made[0].init_kwargs["api_key"] == "FAKE-groq-key"
+    assert made[1].init_kwargs["api_key"] == "FAKE-or-key"
+    assert made[0].requests[0]["model"] == "qwen/qwen3.8-27b"       # the host's id, from the config
+    assert made[0].requests[0]["temperature"] == 0.6
+    assert "temperature" not in made[1].requests[0]
+
+
+def test_a_local_model_needs_no_key():
+    c = Gateway(CONFIG).get_client("local", make_openai=factory([reply(model="llama3.2")]))
+    assert c.chat(MESSAGES, []).model_served == "llama3.2"
+    assert c.host == "localhost"
+
+
+# ---------- the wrong-model check ----------
+
+def test_a_reply_from_a_different_model_is_rejected():
+    c = Gateway(CONFIG).get_client("qwen3.8-27b", make_openai=factory([reply(model="llama-3.1-8b")]))
+    with pytest.raises(WrongModelError) as e:
+        c.chat(MESSAGES, [])
+    assert "llama-3.1-8b" in str(e.value) and "qwen/qwen3.8-27b" in str(e.value)
+
+
+@pytest.mark.parametrize("served", ["qwen/qwen3.8-27b", "Qwen3.8-27B", "qwen/qwen3.8-27b:free"])
+def test_harmless_spelling_differences_are_accepted(served):
+    c = Gateway(CONFIG).get_client("qwen3.8-27b", make_openai=factory([reply(model=served)]))
+    assert c.chat(MESSAGES, []).tokens_in == 100
+
+
+@pytest.mark.parametrize("served", ["qwen3.8-7b", "qwen3.8-27b-instruct", "qwen3.7-27b"])
+def test_a_different_size_or_version_is_not_accepted(served):
+    c = Gateway(CONFIG).get_client("qwen3.8-27b", make_openai=factory([reply(model=served)]))
+    with pytest.raises(WrongModelError):
+        c.chat(MESSAGES, [])
+
+
+def test_a_host_that_does_not_say_which_model_answered_is_accepted_but_flagged(tmp_path):
+    cfg = {**CONFIG, "run_dir": str(tmp_path)}
+    c = Gateway(cfg).get_client("local", make_openai=factory([reply(model="")]))
+    assert c.chat(MESSAGES, []).model_served == ""
+    line = json.loads((tmp_path / "gateway_calls.jsonl").read_text().splitlines()[0])
+    assert line["served_unverified"] is True
+
+
+def test_normalize_model_name():
+    assert normalize_model_name("Google/Gemma-4-31B-IT:free") == "gemma-4-31b-it"
+    assert normalize_model_name("claude-opus-5-5-20260101") == "claude-opus-5-5"
+
+
+# ---------- retries ----------
+
+def test_a_rate_limit_is_waited_out_and_the_wait_is_not_counted_as_model_time():
+    waits = []
+    # A fake clock that moves forward only when the gateway "sleeps": 5s of waiting, 0s of model time.
+    c = Gateway(CONFIG).get_client(
+        "qwen3.8-27b", sleep=waits.append, clock=lambda: 2.0 + sum(waits),
+        make_openai=factory([HostFailure(429), reply(model="qwen3.8-27b")]))
+    r = c.chat(MESSAGES, [])
+    assert waits == [5]                                  # first retry waits 5 seconds
+    assert r.waited_seconds == 5 and c.waited_seconds == 5
+    assert r.seconds == pytest.approx(0.0)               # the 5s of waiting is taken off
+
+
+def test_an_empty_reply_is_retried():
+    empty = NS(choices=[], usage=None, model="")
+    c = Gateway(CONFIG).get_client("qwen3.8-27b", sleep=no_sleep,
+                               make_openai=factory([empty, reply(model="qwen3.8-27b")]))
+    assert c.chat(MESSAGES, []).tokens_in == 100
+
+
+class APITimeoutError(Exception):
+    """Stands in for openai.APITimeoutError (the retry code goes by the class name)."""
+
+
+class APIConnectionError(Exception):
+    """Stands in for openai.APIConnectionError."""
+
+
+def test_a_timeout_is_not_retried_because_a_paid_host_may_have_charged_for_it():
+    waits = []
+    c = Gateway(CONFIG).get_client("qwen3.8-27b", sleep=waits.append, make_openai=factory(
+        [APITimeoutError("Request timed out."), reply(model="qwen3.8-27b")]))
+    with pytest.raises(HostError, match="APITimeoutError"):
+        c.chat(MESSAGES, [])
+    assert waits == []                                   # no retry, so no second charge
+
+
+def test_a_dropped_connection_is_still_retried():
+    waits = []
+    c = Gateway(CONFIG).get_client("qwen3.8-27b", sleep=waits.append, make_openai=factory(
+        [APIConnectionError("Connection error."), reply(model="qwen3.8-27b")]))
+    assert c.chat(MESSAGES, []).tokens_in == 100 and waits == [5]
+
+
+def test_the_old_direct_client_is_gone_from_the_coding_agent():
+    import coding_agent
+    import coding_agent.model_client as model_client
+    assert not hasattr(coding_agent, "OpenAICompatibleClient")
+    assert not hasattr(model_client, "OpenAICompatibleClient")
+    assert "OpenAICompatibleClient" not in coding_agent.__all__
+    assert "OpenAICompatibleClient" not in model_client.__all__
+
+
+def test_a_daily_quota_is_not_retried():
+    waits = []
+    c = Gateway(CONFIG).get_client("gemma", sleep=waits.append, make_openai=factory(
+        [HostFailure(429, "Rate limit exceeded: free-models-per-day")]))
+    with pytest.raises(HostError) as e:
+        c.chat(MESSAGES, [])
+    assert waits == [] and "daily quota" in str(e.value) and "gemma" in str(e.value)
+
+
+def test_a_host_that_keeps_failing_stops_with_a_clear_error():
+    waits = []
+    c = Gateway(CONFIG).get_client("qwen3.8-27b", sleep=waits.append,
+                               make_openai=factory([HostFailure(503, "busy")]))
+    with pytest.raises(HostError) as e:
+        c.chat(MESSAGES, [])
+    msg = str(e.value)
+    assert "groq" in msg and "qwen3.8-27b" in msg and "busy" in msg
+    assert e.value.status_code == 503
+    assert sum(waits) <= 30                              # never waits past max_retry_wait_seconds
+
+
+def test_an_error_that_waiting_cannot_fix_is_not_retried():
+    waits = []
+    c = Gateway(CONFIG).get_client("qwen3.8-27b", sleep=waits.append,
+                               make_openai=factory([HostFailure(402, "payment required")]))
+    with pytest.raises(HostError) as e:
+        c.chat(MESSAGES, [])
+    assert waits == [] and e.value.status_code == 402
+
+
+# ---------- config and keys ----------
+
+def test_an_unknown_model_name_lists_the_valid_names():
+    with pytest.raises(UnknownModelError) as e:
+        Gateway(CONFIG).get_client("qwen3.8-27B")
+    assert "qwen3.8-27b" in str(e.value) and "gemma" in str(e.value) and "local" in str(e.value)
+
+
+def test_a_missing_key_names_the_variable(monkeypatch):
+    monkeypatch.delenv("GROQ_KEY")
+    with pytest.raises(MissingKeyError) as e:
+        Gateway(CONFIG).get_client("qwen3.8-27b", make_openai=factory([reply()]))
+    assert "GROQ_KEY" in str(e.value)
+
+
+def test_gateway_errors_share_one_base_class():
+    for err in (HostError, MissingKeyError, UnknownModelError, WrongModelError):
+        assert issubclass(err, GatewayError)
+
+
+def test_dotenv_fills_gaps_but_never_overrides(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("# keys\nNEW_KEY='abc'\nGROQ_KEY=from-file\nEMPTY=\n")
+    monkeypatch.delenv("NEW_KEY", raising=False)
+    monkeypatch.delenv("EMPTY", raising=False)
+    load_dotenv(env)
+    import os
+    assert os.environ["NEW_KEY"] == "abc"
+    assert os.environ["GROQ_KEY"] == "FAKE-groq-key"    # the real environment wins
+    assert "EMPTY" not in os.environ
+    load_dotenv(tmp_path / "missing.env")                # no file is fine
+
+
+# ---------- the call log, and keys staying out of it ----------
+
+def test_every_call_is_logged_without_messages_or_keys(tmp_path):
+    cfg = {**CONFIG, "run_dir": str(tmp_path / "run")}
+    gw = Gateway(cfg)
+    gw.get_client("qwen3.8-27b", make_openai=factory([reply(model="qwen3.8-27b")])).chat(
+        [{"role": "user", "content": "my private prompt"}], [])
+    with pytest.raises(WrongModelError):
+        gw.get_client("qwen3.8-27b", make_openai=factory([reply(model="other")])).chat(MESSAGES, [])
+    with pytest.raises(HostError):
+        gw.get_client("qwen3.8-27b", sleep=no_sleep, make_openai=factory(
+            [HostFailure(401, "bad key FAKE-groq-key")])).chat(MESSAGES, [])
+
+    text = (tmp_path / "run" / "gateway_calls.jsonl").read_text()
+    lines = [json.loads(l) for l in text.splitlines()]
+    assert [l["ok"] for l in lines] == [True, False, False]
+    assert lines[0]["model_requested"] == "qwen3.8-27b" and lines[0]["host"] == "groq"
+    assert lines[0]["tokens_in"] == 100 and "cost_usd" in lines[0] and "seconds" in lines[0]
+    assert "my private prompt" not in text
+    assert "FAKE-groq-key" not in text
+
+
+def test_a_key_in_a_host_error_is_hidden_in_the_raised_error_too():
+    c = Gateway(CONFIG).get_client("qwen3.8-27b", sleep=no_sleep, make_openai=factory(
+        [HostFailure(401, "invalid key FAKE-groq-key")]))
+    with pytest.raises(HostError) as e:
+        c.chat(MESSAGES, [])
+    assert "FAKE-groq-key" not in str(e.value) and "***" in str(e.value)
+
+
+# ---------- one copy of the shared code ----------
+
+def test_the_agent_and_the_gateway_share_one_copy_of_the_retry_code_and_reply_types():
+    import coding_agent.model_client as agent_side
+    import gateway.retry as gateway_side
+    from gateway import types
+    assert agent_side.call_with_retries is gateway_side.call_with_retries
+    assert agent_side.wait_before_retry is gateway_side.wait_before_retry
+    assert agent_side.ModelReply is types.ModelReply
+    assert agent_side.ToolCall is types.ToolCall
+    assert agent_side.EmptyReply is types.EmptyReply
+
+
+def test_client_is_a_shorter_name_for_get_client():
+    gw = Gateway(CONFIG)
+    assert gw.client("local", make_openai=factory([reply(model="llama3.2")])).model_name == "local"
+
+
+# ---------- through the LiteLLM proxy ----------
+
+PROXY_CONFIG = {**CONFIG, "proxy": {"base_url": "http://localhost:4000/v1", "api_key_env": "LITELLM_KEY"}}
+
+
+@pytest.fixture
+def proxy_key(monkeypatch):
+    monkeypatch.setenv("LITELLM_KEY", "FAKE-litellm-key")
+
+
+def test_with_a_proxy_every_model_goes_to_one_address_with_one_key_and_the_config_name(proxy_key, monkeypatch):
+    monkeypatch.delenv("GROQ_KEY")                      # host keys are not needed by the client
+    monkeypatch.delenv("OR_KEY")
+    made = []
+    gw = Gateway(PROXY_CONFIG)
+    for name, served in (("qwen3.8-27b", "qwen/qwen3.8-27b"), ("gemma", "google/gemma-4-31b-it:free")):
+        r = gw.get_client(name, make_openai=factory([reply(model=served)], made)).chat(MESSAGES, [])
+        assert r.model_served == served
+    assert {m.init_kwargs["base_url"] for m in made} == {"http://localhost:4000/v1"}
+    assert {m.init_kwargs["api_key"] for m in made} == {"FAKE-litellm-key"}
+    assert [m.requests[0]["model"] for m in made] == ["qwen3.8-27b", "gemma"]   # LiteLLM's model_name
+
+
+def test_through_the_proxy_the_host_label_still_comes_from_the_models_own_host(proxy_key):
+    c = Gateway(PROXY_CONFIG).get_client("qwen3.8-27b", make_openai=factory([reply(model="qwen3.8-27b")]))
+    assert c.host == "groq"
+
+
+def test_through_the_proxy_the_alias_or_the_real_id_is_accepted_but_nothing_else(proxy_key):
+    gw = Gateway(PROXY_CONFIG)
+    for served in ("qwen3.8-27b", "qwen/qwen3.8-27b"):
+        assert gw.get_client("qwen3.8-27b", make_openai=factory([reply(model=served)])).chat(MESSAGES, []).tokens_in == 100
+    with pytest.raises(WrongModelError):
+        gw.get_client("qwen3.8-27b", make_openai=factory([reply(model="llama-3.1-8b")])).chat(MESSAGES, [])
+
+
+def test_a_missing_proxy_key_names_the_variable(monkeypatch):
+    monkeypatch.delenv("LITELLM_KEY", raising=False)
+    with pytest.raises(MissingKeyError) as e:
+        Gateway(PROXY_CONFIG).get_client("qwen3.8-27b", make_openai=factory([reply()]))
+    assert "LITELLM_KEY" in str(e.value)
+
+
+def test_proxy_errors_get_the_same_waiting_and_quota_handling(proxy_key):
+    waits = []
+    c = Gateway(PROXY_CONFIG).get_client("gemma", sleep=waits.append, make_openai=factory(
+        [HostFailure(429), HostFailure(429), reply(model="google/gemma-4-31b-it:free")]))
+    r = c.chat(MESSAGES, [])
+    assert waits == [5, 10] and r.waited_seconds == 15
+    c2 = Gateway(PROXY_CONFIG).get_client("gemma", sleep=waits.append, make_openai=factory(
+        [HostFailure(429, "free-models-per-day exceeded")]))
+    before = list(waits)
+    with pytest.raises(HostError):
+        c2.chat(MESSAGES, [])
+    assert waits == before                               # stopped at once
+
+
+def test_the_litellm_config_is_generated_from_config_yaml_without_any_keys(monkeypatch):
+    out = make_litellm_config(PROXY_CONFIG)
+    entries = {m["model_name"]: m["litellm_params"] for m in out["model_list"]}
+    assert set(entries) == {"qwen3.8-27b", "gemma", "local"}
+    q = entries["qwen3.8-27b"]
+    assert q["model"] == "openai/qwen/qwen3.8-27b"
+    assert q["api_base"] == "https://api.groq.com/openai/v1"
+    assert q["api_key"] == "os.environ/GROQ_KEY"          # a reference to the variable, never the key
+    assert q["input_cost_per_token"] == pytest.approx(1.0 / 1e6)
+    assert "api_key" not in entries["local"]
+    assert out["general_settings"]["master_key"] == "os.environ/LITELLM_KEY"
+    assert "FAKE-groq-key" not in json.dumps(out)

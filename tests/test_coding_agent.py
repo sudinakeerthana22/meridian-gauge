@@ -272,38 +272,6 @@ def test_docker_sandbox_commands(monkeypatch):
         sb.read_file("/etc/passwd")
 
 
-# ---------- the temporary model client (canned reply, no network) ----------
-
-def test_openai_client_parses_a_reply(monkeypatch):
-    openai = pytest.importorskip("openai")
-    from openai.types.chat import ChatCompletion
-    from coding_agent import OpenAICompatibleClient
-
-    canned = ChatCompletion.model_validate({
-        "id": "x", "object": "chat.completion", "created": 0, "model": "qwen3.8-27b",
-        "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
-            "role": "assistant", "content": None,
-            "tool_calls": [{"id": "c1", "type": "function",
-                            "function": {"name": "read", "arguments": "{\"path\": \"a.py\"}"}}]}}],
-        "usage": {"prompt_tokens": 1_000_000, "completion_tokens": 500_000, "total_tokens": 1_500_000},
-    })
-    client = OpenAICompatibleClient("qwen3.8-27b", "http://localhost:1/v1", "k",
-                                    price_in_per_m=2.0, price_out_per_m=6.0, temperature=0.6)
-    sent = {}
-
-    def fake_create(**kwargs):
-        sent.update(kwargs)
-        return canned
-
-    monkeypatch.setattr(client._client.chat.completions, "create", fake_create)
-    r = client.chat([{"role": "user", "content": "hi"}], [])
-    assert sent["temperature"] == 0.6 and sent["model"] == "qwen3.8-27b"
-    assert [(c.name, c.arguments) for c in r.tool_calls] == [("read", "{\"path\": \"a.py\"}")]
-    assert r.message["tool_calls"][0]["function"]["name"] == "read" and r.message["content"] == ""
-    assert (r.tokens_in, r.tokens_out, r.model_served) == (1_000_000, 500_000, "qwen3.8-27b")
-    assert r.cost_usd == pytest.approx(2.0 + 3.0)
-
-
 # ---------- the command line (stand-in model and sandbox) ----------
 
 def test_command_line_writes_transcript_and_attempt(tmp_path, monkeypatch):
@@ -317,13 +285,14 @@ def test_command_line_writes_transcript_and_attempt(tmp_path, monkeypatch):
     monkeypatch.setenv("TEST_KEY", "k")
     built = {}
 
-    def fake_client(**kwargs):
-        built.update(kwargs)
+    def fake_client(name, cfg, api_key, **kwargs):
+        built.update(name=name, base_url=cfg["base_url"], api_key=api_key)
         model = ScriptedModel(reply(call("finish", summary="ok")))
-        model.model_name = kwargs["model_name"]
+        model.model_name = name
         return model
 
-    monkeypatch.setattr(cli, "OpenAICompatibleClient", fake_client)
+    import gateway
+    monkeypatch.setattr(gateway, "GatewayClient", fake_client)   # the agent now gets its client from the gateway
     monkeypatch.setattr(cli, "DockerSandbox", lambda name: FakeSandbox())
     out = tmp_path / "out"
     code = cli.main(["--config", str(tmp_path / "config.yaml"), "--model", "m1",

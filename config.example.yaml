@@ -30,3 +30,13 @@ models:
     price_out_per_m: 0
     gpu_price_per_hour: 1.09
     temperature: 0.6
+
+# Optional (gateway/README.md). `model:` is the id the host uses, if it differs from the name above:
+#   qwen3.8-27b:
+#     model: qwen/qwen3.8-27b
+#
+# Optional: send every call through the LiteLLM proxy instead of calling each host directly.
+# Generate the proxy's config from this file: python -m gateway.litellm_config config.yaml > litellm_config.yaml
+# proxy:
+#   base_url: http://localhost:4000/v1
+#   api_key_env: LITELLM_MASTER_KEY

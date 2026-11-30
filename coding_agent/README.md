@@ -13,7 +13,7 @@ orchestrator and the sandbox (part 1) do those.
 | --- | --- | --- |
 | Reads | The task | `task.md` (see `examples/task.md`) |
 | Reads | A running sandbox | A container started by the sandbox part, with the repo copy at `/work/repo` |
-| Reads | A model to talk to | Anything with `chat(messages, tools)` (the gateway, once ready) |
+| Reads | A model to talk to | The model gateway (`gateway/`): anything with `chat(messages, tools)` |
 | Reads | Limits | `budgets` in `config.yaml` |
 | Writes | The conversation | `transcript.jsonl`, saved after every message |
 | Writes | How the attempt ended | The agent's fields of `attempt.json`: `model_requested`, `model_served`, `ended`, `steps`, `minutes`, `tokens_in`, `tokens_out`, `cost_usd` |
@@ -23,7 +23,7 @@ orchestrator and the sandbox (part 1) do those.
 | `loop.py` | The loop, the fixed instructions, and the limits |
 | `tools.py` | The five tools (`run`, `read`, `write`, `replace`, `finish`) |
 | `sandbox.py` | How the agent reaches a running container, and the inside-the-repo path check |
-| `model_client.py` | The interface the loop needs, plus a temporary direct client until the gateway is ready |
+| `model_client.py` | The interface the loop needs (the model gateway provides it) |
 | `__main__.py` | Run the agent on one task from the command line |
 
 ## Try it on one task
@@ -39,11 +39,12 @@ It writes `runs/try-1/transcript.jsonl` (saved as it goes) and `runs/try-1/attem
 Saving the code changes as `patch.diff` and grading them are the orchestrator's and the
 sandbox's jobs.
 
-If the host is rate-limited or briefly down (429, 5xx, timeouts, dropped connections), each
+If the host is rate-limited or briefly down (429, 5xx, dropped connections), each
 model call waits and tries again: 5, 10, 20, 40, then 60 seconds, or what the host's
 `Retry-After` asks, until `max_retry_wait_seconds` in `budgets` (default 300) is used up.
 Waiting does not count towards `max_minutes`, and the command prints how long it waited.
-Other errors stop at once, such as an unknown model or a used-up daily allowance
+Other errors stop at once, such as an unknown model, a request that timed out (on a paid host it may
+already have been charged, so it is not retried) or a used-up daily allowance
 (OpenRouter's `free-models-per-day`), which only resets the next day.
 
 ## Tests

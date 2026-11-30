@@ -10,12 +10,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 
 from .loop import Limits, run_attempt
-from .model_client import OpenAICompatibleClient, message_to_json
+from .model_client import message_to_json
 from .sandbox import DockerSandbox
 
 
@@ -28,25 +27,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", required=True, help="folder for transcript.jsonl and attempt.json")
     a = p.parse_args(argv)
 
-    import yaml  # only needed when running for real
+    from gateway import GatewayError, load_gateway  # only needed when running for real
 
-    cfg = yaml.safe_load(Path(a.config).read_text())
-    model_cfg = (cfg.get("models") or {}).get(a.model)
-    if not model_cfg:
-        p.error(f"model '{a.model}' is not listed under models: in {a.config}")
-    key_env = model_cfg.get("api_key_env", "")
-    api_key = os.environ.get(key_env, "") if key_env else "not-needed"
-    if key_env and not api_key:
-        p.error(f"environment variable {key_env} is not set (put it in .env)")
-
-    client = OpenAICompatibleClient(
-        model_name=a.model, base_url=model_cfg["base_url"], api_key=api_key,
-        price_in_per_m=float(model_cfg.get("price_in_per_m", 0)),
-        price_out_per_m=float(model_cfg.get("price_out_per_m", 0)),
-        temperature=model_cfg.get("temperature"),
-        max_retry_wait_seconds=float((cfg.get("budgets") or {}).get("max_retry_wait_seconds", 300)),
-        on_retry=lambda e, wait: print(f"  {type(e).__name__}; waiting {wait:.0f}s and trying again",
-                                       flush=True))
+    try:
+        gateway = load_gateway(a.config)
+        client = gateway.get_client(
+            a.model,
+            on_retry=lambda e, wait: print(f"  {type(e).__name__}; waiting {wait:.0f}s and trying again",
+                                           flush=True))
+    except GatewayError as e:
+        p.error(str(e))
+    cfg = gateway.config
     limits = Limits.from_config(cfg.get("budgets"))
 
     out = Path(a.out)
