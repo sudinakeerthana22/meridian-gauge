@@ -387,3 +387,58 @@ def test_the_litellm_config_is_generated_from_config_yaml_without_any_keys(monke
     assert "api_key" not in entries["local"]
     assert out["general_settings"]["master_key"] == "os.environ/LITELLM_KEY"
     assert "FAKE-groq-key" not in json.dumps(out)
+
+
+# ---------- DeepInfra, the host for all four models ----------
+
+def example_config():
+    import yaml
+    from pathlib import Path
+    return yaml.safe_load((Path(__file__).parent.parent / "config.example.yaml").read_text())
+
+
+def test_the_example_config_runs_all_four_models_on_deepinfra_through_litellm():
+    cfg = example_config()
+    assert cfg["run_models"] == ["gpt-oss-20b", "gpt-oss-120b", "gemma-4-31b", "qwen3.8-27b"]
+    for name in cfg["run_models"]:
+        m = cfg["models"][name]
+        assert m["base_url"] == "https://api.deepinfra.com/v1/openai"
+        assert m["api_key_env"] == "DEEPINFRA_API_KEY"
+        assert m["price_in_per_m"] > 0 and m["price_out_per_m"] > 0
+    assert cfg["proxy"]["base_url"] == "http://localhost:4000/v1"
+
+
+def test_the_litellm_config_sends_each_model_to_deepinfra_under_its_deepinfra_id():
+    out = make_litellm_config(example_config())
+    by_name = {m["model_name"]: m["litellm_params"] for m in out["model_list"]}
+    assert by_name["gemma-4-31b"]["model"] == "openai/google/gemma-4-31B-it"
+    assert by_name["qwen3.8-27b"]["model"] == "openai/Qwen/Qwen3.8-27B"
+    assert by_name["gpt-oss-20b"]["model"] == "openai/openai/gpt-oss-20b"
+    assert all(p["api_base"] == "https://api.deepinfra.com/v1/openai" for p in by_name.values())
+    assert all(p["api_key"] == "os.environ/DEEPINFRA_API_KEY" for p in by_name.values())
+
+
+def test_the_host_label_is_deepinfra_and_a_bare_ip_is_kept_whole():
+    from gateway.client import host_label
+    assert host_label("https://api.deepinfra.com/v1/openai") == "deepinfra"
+    assert host_label("http://127.0.0.1:8811/v1") == "localhost"
+    assert host_label("http://10.0.0.5:8000/v1") == "10.0.0.5"
+
+
+def test_the_check_command_reports_each_model_and_fails_when_one_does_not_answer(capsys):
+    from gateway.check import check
+    cfg = {**CONFIG, "budgets": {"max_retry_wait_seconds": 0}}
+    call = NS(id="c1", function=NS(name="read_file", arguments='{"path": "README.md"}'))
+    good = factory([reply(content="", model="qwen/qwen3.8-27b", tool_calls=[call])])
+    bad = factory([HostFailure(401, "invalid api key")])
+
+    class Gw(Gateway):
+        def get_client(self, name, **kw):
+            return super().get_client(name, make_openai=good if name == "qwen3.8-27b" else bad,
+                                      sleep=no_sleep, **kw)
+
+    assert check(Gw(cfg), ["qwen3.8-27b"]) is True
+    assert check(Gw(cfg), ["qwen3.8-27b", "gemma"]) is False
+    out = capsys.readouterr().out
+    assert "ok    qwen3.8-27b" in out and "tool call=read_file" in out
+    assert "FAIL  gemma" in out and "FAKE-or-key" not in out

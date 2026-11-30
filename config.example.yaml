@@ -20,23 +20,51 @@ sandbox:
 
 # Models the run uses, by name from the list below.
 run_models:
+  - gpt-oss-20b
+  - gpt-oss-120b
+  - gemma-4-31b
   - qwen3.8-27b
 
+# All four are served by DeepInfra (pay per token). Prices are DeepInfra's, per 1M tokens,
+# checked 2026-11-30: confirm them on each model's page before a paid run.
+# `model:` is DeepInfra's id; the name above it is ours (used in logs and results).
 models:
+  gpt-oss-20b:
+    model: openai/gpt-oss-20b
+    base_url: https://api.deepinfra.com/v1/openai
+    api_key_env: DEEPINFRA_API_KEY
+    price_in_per_m: 0.03
+    price_out_per_m: 0.14
+  gpt-oss-120b:
+    model: openai/gpt-oss-120b
+    base_url: https://api.deepinfra.com/v1/openai
+    api_key_env: DEEPINFRA_API_KEY
+    price_in_per_m: 0.037
+    price_out_per_m: 0.17
+  gemma-4-31b:
+    model: google/gemma-4-31B-it        # DeepInfra serves this one in fp8: note it in the report
+    base_url: https://api.deepinfra.com/v1/openai
+    api_key_env: DEEPINFRA_API_KEY
+    price_in_per_m: 0.13
+    price_out_per_m: 0.38
   qwen3.8-27b:
-    base_url: https://<your-runpod-pod>/v1
-    api_key_env: RUNPOD_KEY
-    price_in_per_m: 0
-    price_out_per_m: 0
-    gpu_price_per_hour: 1.09
+    model: Qwen/Qwen3.8-27B
+    base_url: https://api.deepinfra.com/v1/openai
+    api_key_env: DEEPINFRA_API_KEY
+    price_in_per_m: 0.15                # 25% off list ($0.20 / $2.50) at the time of writing
+    price_out_per_m: 1.875
     temperature: 0.6
+  # Optional big-model comparison, about $1 a task. Add it to run_models: only if the team agrees.
+  # qwen3.8-2.4t:
+  #   model: Qwen/Qwen3.8-2.4T-A95B     # served in fp4
+  #   base_url: https://api.deepinfra.com/v1/openai
+  #   api_key_env: DEEPINFRA_API_KEY
+  #   price_in_per_m: 1.80
+  #   price_out_per_m: 5.40
 
-# Optional (gateway/README.md). `model:` is the id the host uses, if it differs from the name above:
-#   qwen3.8-27b:
-#     model: qwen/qwen3.8-27b
-#
-# Optional: send every call through the LiteLLM proxy instead of calling each host directly.
-# Generate the proxy's config from this file: python -m gateway.litellm_config config.yaml > litellm_config.yaml
-# proxy:
-#   base_url: http://localhost:4000/v1
-#   api_key_env: LITELLM_MASTER_KEY
+# Send every call through the LiteLLM proxy (gateway/README.md, "Going through LiteLLM").
+# Make the proxy's config from this file: python -m gateway.litellm_config config.yaml > litellm_config.yaml
+# Remove this section to call DeepInfra directly instead.
+proxy:
+  base_url: http://localhost:4000/v1
+  api_key_env: LITELLM_MASTER_KEY

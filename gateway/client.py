@@ -84,6 +84,10 @@ def host_label(base_url: str, override: str | None = None) -> str:
     if override:
         return override
     hostname = urlparse(base_url or "").hostname or ""
+    if hostname in ("127.0.0.1", "::1") or hostname == "localhost":
+        return "localhost"
+    if hostname.replace(".", "").isdigit():  # a bare IP address: keep it whole
+        return hostname
     parts = hostname.split(".")
     return parts[-2] if len(parts) >= 2 else (hostname or "unknown")
 
