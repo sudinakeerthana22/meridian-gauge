@@ -4,8 +4,13 @@
     python -m orchestrator config.yaml --tasks b3f5db3728 --models gpt-oss-20b
 
 Tasks come from tasks/<repo>/<id>/ (or `tasks:` in the config); models from `run_models:`.
-For each task: build the answer key once. For each model: a fresh sandbox, the coding agent,
-the grade, and the sandbox is removed. A model/task pair whose result.json exists is skipped.
+For each task: build the answer key once. For each model: a fresh sandbox, the coding agent, the
+change saved, the sandbox removed, then the grade in a fresh sandbox. A model/task pair whose
+result.json exists is skipped. The task text is the task builder's task.md in the run folder
+when there is one, else the repository's tasks/<repo>/<id>/task.md.
+
+With MCP set up (config.yaml `mcp:` and `proxy:`), the answer key and the grade go through the
+xarray_sandbox MCP server behind LiteLLM; without it, the same sandbox code runs in this process.
 
 Files, under run_dir (README.md, "How the parts connect"):
     tasks/<task-id>/answer_key.json
@@ -48,12 +53,21 @@ def attempt_json(task_id: str, host: str, result) -> dict:
             "tokens_out": fields["tokens_out"], "cost_usd": fields["cost_usd"], "gpu_hours": 0.0}
 
 
-def run_one(task, model: str, gateway, settings, key: dict, out: Path, limits, log=print) -> dict:
-    """One model on one task: fresh sandbox, agent, grade, sandbox removed (even on Ctrl+C)."""
+def task_text(task, tdir: Path) -> tuple[str, str]:
+    """The task builder's task.md if it wrote one, else the repository's."""
+    built = tdir / "task.md"
+    path = built if built.exists() else task.folder / "task.md"
+    return path.read_text(encoding="utf-8"), str(path)
+
+
+def run_one(task, model: str, gateway, settings, key: dict, out: Path, limits, task_md: str,
+            grader, log=print) -> dict:
+    """One model on one task: fresh sandbox, agent, change saved, sandbox removed (even on
+    Ctrl+C), then `grader` grades the saved change in a fresh sandbox."""
     from coding_agent.loop import run_attempt
     from coding_agent.model_client import message_to_json
     from coding_agent.sandbox import DockerSandbox
-    from sandbox import grade, start, stop
+    from sandbox import save_patch, start, stop
 
     out.mkdir(parents=True, exist_ok=True)
     client = gateway.get_client(
@@ -64,16 +78,50 @@ def run_one(task, model: str, gateway, settings, key: dict, out: Path, limits, l
             def save(message: dict) -> None:
                 fh.write(message_to_json(message) + "\n")
                 fh.flush()
-            result = run_attempt(task.folder.joinpath("task.md").read_text(encoding="utf-8"),
-                                 DockerSandbox(attempt.name), client, limits, on_message=save)
+            result = run_attempt(task_md, DockerSandbox(attempt.name), client, limits, on_message=save)
         (out / "attempt.json").write_text(
             json.dumps(attempt_json(task.full_id, client.host, result), indent=2) + "\n")
         log(f"    agent: {result.ended} after {result.steps} steps, {result.minutes:.1f} min, "
             f"${result.cost_usd:.4f}" + (f" ({result.error})" if result.error else ""))
-        graded = grade(attempt, key, model=model, out_dir=out)   # writes patch.diff, result.json
+        (out / "patch.diff").write_text(save_patch(attempt))
     finally:
         stop(attempt)
-    return graded
+    return grader(task, model, key, out)
+
+
+class Grader:
+    """Answer keys and grades: through the xarray_sandbox MCP server when MCP is set up, in this
+    process otherwise. Same sandbox code either way."""
+
+    def __init__(self, cfg: dict, settings, log=print):
+        self.cfg, self.settings, self.log = cfg, settings, log
+        self.mcp = None
+        agents = ((cfg.get("mcp") or {}).get("agents")) or {}
+        if cfg.get("proxy") and "xarray_sandbox" in (agents.get("orchestrator") or []):
+            from gateway.mcp import McpGateway
+            self.mcp = McpGateway(cfg, agent="orchestrator")
+        self.how = "xarray_sandbox MCP server (through LiteLLM)" if self.mcp else "in this process (no MCP)"
+        self.run_folder = str(Path(cfg.get("run_dir", "runs/run-01")).resolve())
+
+    def answer_key(self, task, tdir: Path) -> None:
+        if self.mcp:
+            self.mcp.call("xarray_sandbox", "build_answer_key",
+                          {"task_id": task.task_id, "run_folder": self.run_folder})
+        else:
+            from sandbox import build_answer_key
+            build_answer_key(task, self.settings, tdir)
+
+    def __call__(self, task, model: str, key: dict, out: Path) -> dict:
+        if self.mcp:
+            reply = self.mcp.call("xarray_sandbox", "grade_patch",
+                                  {"task_id": task.task_id, "model": model, "output_lines": 1,
+                                   "run_folder": self.run_folder})
+            if reply.get("tests_summary"):
+                self.log(f"    tests: {reply['tests_summary'][:160]}")
+            return reply["result"]
+        from sandbox import grade_patch
+        patch = (out / "patch.diff").read_text(encoding="utf-8", errors="replace")
+        return grade_patch(task, self.settings, key, patch, model, out)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -86,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
     import yaml
     from coding_agent.loop import Limits
     from gateway import GatewayError, load_gateway
-    from sandbox import Settings, Task, build_answer_key, load_answer_key, running_containers
+    from sandbox import Settings, Task, load_answer_key, running_containers
 
     gateway = load_gateway(a.config)
     cfg = gateway.config
@@ -102,7 +150,11 @@ def main(argv: list[str] | None = None) -> int:
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))  # what this run used
     folders = task_folders(cfg, a.tasks)
-    print(f"{len(folders)} task(s) x {len(models)} model(s) -> {run_dir}")
+    try:
+        grader = Grader(cfg, settings)
+    except GatewayError as e:
+        p.error(str(e))
+    print(f"{len(folders)} task(s) x {len(models)} model(s) -> {run_dir}; grading {grader.how}")
 
     summary_path = run_dir / "summary.json"
     summary: dict = json.loads(summary_path.read_text()) if summary_path.exists() else {}
@@ -115,11 +167,18 @@ def main(argv: list[str] | None = None) -> int:
             key_path = tdir / "answer_key.json"
             if not key_path.exists():
                 print(f"{task.full_id}: building the answer key")
-                build_answer_key(task, settings, tdir)
+                try:
+                    grader.answer_key(task, tdir)
+                except (GatewayError, RuntimeError, OSError) as e:
+                    failures += 1
+                    print(f"    FAILED: {e}")
+                    continue
             key = load_answer_key(key_path)
             if not key.get("usable", True):
                 print(f"{task.full_id}: SKIPPED, answer key not usable: {'; '.join(key.get('problems', []))}")
                 continue
+            task_md, task_source = task_text(task, tdir)
+            print(f"{task.full_id}: task text from {task_source}")
             for model in models:
                 out = tdir / "attempts" / model
                 label = f"{task.full_id} / {model}"
@@ -129,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     print(f"{label}: running")
                     try:
-                        r = run_one(task, model, gateway, settings, key, out, limits)
+                        r = run_one(task, model, gateway, settings, key, out, limits, task_md, grader)
                     except (GatewayError, RuntimeError, OSError) as e:
                         failures += 1
                         print(f"    FAILED: {e}")

@@ -10,6 +10,9 @@ __pycache__/
 runs/
 # local config with real endpoints
 config.yaml
+config_*.yaml
+# generated from config.yaml (python -m gateway.litellm_config)
+litellm_config.yaml
 # editors / OS
 .vscode/
 .idea/

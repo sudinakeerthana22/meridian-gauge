@@ -1,5 +1,6 @@
 # Copy to config.yaml (git ignores it) and edit.
 repo_path: ../xarray
+github_repo: pydata/xarray     # the same repository on GitHub (the task builder reads it through MCP)
 run_dir: runs/run-01
 
 # Same budgets for every model (guide step 4).
@@ -54,6 +55,12 @@ models:
     price_in_per_m: 0.15                # 25% off list ($0.20 / $2.50) at the time of writing
     price_out_per_m: 1.875
     temperature: 0.6
+  # Free stand-in for testing the whole flow without spending anything (gateway/scripted_host.py).
+  # Start it with `python -m gateway.scripted_host config.yaml`, then use --models scripted.
+  scripted:
+    base_url: http://127.0.0.1:8099/v1
+    price_in_per_m: 0
+    price_out_per_m: 0
   # Optional big-model comparison, about $1 a task. Add it to run_models: only if the team agrees.
   # qwen3.8-2.4t:
   #   model: Qwen/Qwen3.8-2.4T-A95B     # served in fp4
@@ -68,3 +75,34 @@ models:
 proxy:
   base_url: http://localhost:4000/v1
   api_key_env: LITELLM_MASTER_KEY
+
+# The agents that are not the coding agent, and the model each one uses.
+task_builder:
+  model: gpt-oss-20b         # writes task.md from the commit, pull request and issue
+reporter:
+  model: gpt-oss-20b         # writes the short summary at the top of the report
+
+# MCP servers, run by the LiteLLM proxy and served at http://localhost:4000/mcp
+# (mcp_servers/README.md). The proxy must be started with LITELLM_ENABLE_MCP_STDIO=true.
+mcp:
+  servers:
+    github:                  # GitHub's own server, read-only, four tools only
+      command: docker
+      args: [run, -i, --rm, -e, GITHUB_PERSONAL_ACCESS_TOKEN, -e, GITHUB_READ_ONLY=1,
+             -e, "GITHUB_TOOLS=get_commit,search_pull_requests,pull_request_read,issue_read",
+             ghcr.io/github/github-mcp-server:2.3.0]
+      env_from: [GITHUB_PERSONAL_ACCESS_TOKEN]
+      allowed_tools: [get_commit, search_pull_requests, pull_request_read, issue_read]
+    xarray_sandbox:          # ours: hidden tests in the Docker sandbox, attempt details
+      module: mcp_servers.xarray_sandbox
+      allowed_tools: [list_tasks, build_answer_key, grade_patch, show_attempt]
+    report:                  # ours: numbers and report.md / report.html
+      module: mcp_servers.report
+      allowed_tools: [run_summary, write_report]
+  # Which agent may use which server. The coding agent gets none: its five tools stay in the
+  # sandbox, and the hidden tests stay hidden from it.
+  agents:
+    task_builder: [github]
+    orchestrator: [xarray_sandbox]
+    reporter: [report, xarray_sandbox]
+    coding_agent: []

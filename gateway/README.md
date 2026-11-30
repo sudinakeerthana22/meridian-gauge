@@ -50,10 +50,16 @@ and every call goes through the LiteLLM proxy. `config.example.yaml` is already 
 3. **Config.** `cp config.example.yaml config.yaml`, then make the proxy's config from it, so the
    model list lives in one place:
    `python -m gateway.litellm_config config.yaml > litellm_config.yaml`
-4. **Start the proxy** in its own terminal, with the keys loaded:
-   `set -a; source .env; set +a; litellm --config litellm_config.yaml --port 4000`
+4. **Start the proxy** in its own terminal, with the keys loaded. `LITELLM_ENABLE_MCP_STDIO=true`
+   lets it run the MCP servers ([mcp_servers/README.md](../mcp_servers/README.md)):
+   `set -a; source .env; set +a; LITELLM_ENABLE_MCP_STDIO=true litellm --config litellm_config.yaml --port 4000`
 5. **Check** (a fraction of a cent): `python -m gateway.check config.yaml`
-   Every model should print `ok` and `tool call=read_file`. Exit code 0 means all answered.
+   Every model should print `ok` and `tool call=read_file`, and every MCP server `ok` with its
+   tools. Exit code 0 means all answered.
+
+**Free test model.** `python -m gateway.scripted_host config.yaml` serves a stand-in model
+called `scripted` (it applies the task's real change through the agent's tools). Use it with
+`--models scripted` to test the whole flow for $0.
 
 The gateway client sends every call to the proxy with the one `LITELLM_MASTER_KEY`; the proxy
 holds the DeepInfra key. To skip the proxy and call DeepInfra directly, delete the `proxy:`

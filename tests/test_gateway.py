@@ -384,7 +384,7 @@ def test_the_litellm_config_is_generated_from_config_yaml_without_any_keys(monke
     assert q["api_base"] == "https://api.groq.com/openai/v1"
     assert q["api_key"] == "os.environ/GROQ_KEY"          # a reference to the variable, never the key
     assert q["input_cost_per_token"] == pytest.approx(1.0 / 1e6)
-    assert "api_key" not in entries["local"]
+    assert entries["local"]["api_key"] == "none"   # a local host needs no key; LiteLLM needs a value
     assert out["general_settings"]["master_key"] == "os.environ/LITELLM_KEY"
     assert "FAKE-groq-key" not in json.dumps(out)
 
@@ -409,8 +409,10 @@ def test_the_example_config_runs_all_four_models_on_deepinfra_through_litellm():
 
 
 def test_the_litellm_config_sends_each_model_to_deepinfra_under_its_deepinfra_id():
-    out = make_litellm_config(example_config())
-    by_name = {m["model_name"]: m["litellm_params"] for m in out["model_list"]}
+    cfg = example_config()
+    out = make_litellm_config(cfg)
+    by_name = {m["model_name"]: m["litellm_params"] for m in out["model_list"]
+               if m["model_name"] in cfg["run_models"]}
     assert by_name["gemma-4-31b"]["model"] == "openai/google/gemma-4-31B-it"
     assert by_name["qwen3.8-27b"]["model"] == "openai/Qwen/Qwen3.8-27B"
     assert by_name["gpt-oss-20b"]["model"] == "openai/openai/gpt-oss-20b"

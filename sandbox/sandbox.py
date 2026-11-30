@@ -338,3 +338,35 @@ def grade(attempt: Attempt, answer_key: dict, model: str, out_dir: Path) -> dict
                           task_id=attempt.task.full_id, model=model)
     (out_dir / "result.json").write_text(json.dumps(result, indent=1) + "\n")
     return result
+
+
+def apply_patch(attempt: Attempt, patch: str) -> None:
+    """Put a saved change (patch.diff) onto a fresh copy. An empty patch changes nothing."""
+    if not patch.strip():
+        return
+    _restore_clean_git(attempt)
+    _run(["git", "-C", str(attempt.tree), "apply", "--whitespace=nowarn", "--binary", "-"], input=patch)
+
+
+def grade_patch(task: Task, settings: Settings, answer_key: dict, patch: str, model: str,
+                out_dir: Path) -> dict:
+    """Grade a saved change in a fresh container: copy at the starting commit, apply the patch,
+    then grade as usual (hidden tests in, test run, result.json). Used after the agent's own
+    container is gone, so grading never shares a container with the model."""
+    attempt = start(task, settings, f"{model}-grade")
+    try:
+        try:
+            apply_patch(attempt, patch)
+        except SandboxError as e:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "patch.diff").write_text(patch)
+            result = report.grade(report.Report(), answer_key["hidden_tests"],
+                                  answer_key.get("keep_passing", []),
+                                  task_id=task.full_id, model=model)
+            result["existing_tests_broken"] = []   # nothing ran, so nothing is known to be broken
+            result["runtime_errors"] = [f"the patch did not apply: {e}"]
+            (out_dir / "result.json").write_text(json.dumps(result, indent=1) + "\n")
+            return result
+        return grade(attempt, answer_key, model=model, out_dir=out_dir)
+    finally:
+        stop(attempt)

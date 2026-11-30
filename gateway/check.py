@@ -4,7 +4,10 @@
     python -m gateway.check config.yaml gemma-4-31b
 
 Each model gets one tiny request that offers one tool, so it also shows whether the model can
-call tools. It costs a fraction of a cent per model. Exit code 0 means every model answered.
+call tools. It costs a fraction of a cent per model. With MCP set up, it then asks LiteLLM for
+each MCP server's tools (free). Exit code 0 means every model answered and every server is up.
+
+    python -m gateway.check config.yaml --mcp-only    # only the MCP servers (free)
 """
 from __future__ import annotations
 
@@ -35,13 +38,52 @@ def check(gateway, names: list[str]) -> bool:
     return all_ok
 
 
+def check_mcp(config: dict) -> bool:
+    """Ask the LiteLLM proxy which tools each MCP server offers."""
+    import json
+    import os
+    import urllib.request
+
+    servers = list(((config.get("mcp") or {}).get("servers") or {}))
+    proxy = config.get("proxy") or {}
+    if not servers or not proxy.get("base_url"):
+        return True
+    base = proxy["base_url"].rstrip("/").removesuffix("/v1")
+    key = os.environ.get(proxy.get("api_key_env", "LITELLM_MASTER_KEY"), "")
+    req = urllib.request.Request(f"{base}/mcp-rest/tools/list", headers={"Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            data = json.loads(resp.read())
+    except Exception as e:  # noqa: BLE001 - report any failure to reach the proxy
+        print(f"FAIL  MCP: could not list tools through LiteLLM at {base} ({e})")
+        return False
+    tools: dict[str, list[str]] = {}
+    for t in data.get("tools") or []:
+        server = (t.get("mcp_info") or {}).get("server_name", "?")
+        tools.setdefault(server, []).append(t.get("name", "?"))
+    outcomes = data.get("server_outcomes") or {}
+    ok = True
+    for name in servers:
+        if tools.get(name):
+            print(f"ok    MCP {name}: {', '.join(sorted(tools[name]))}")
+        else:
+            ok = False
+            print(f"FAIL  MCP {name}: no tools ({(outcomes.get(name) or {}).get('status', 'not listed')}); "
+                  "see the LiteLLM window for the reason")
+    return ok
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
         return 2
     gw = load_gateway(argv[1])
-    names = argv[2:] or list(gw.config.get("run_models") or gw.names())
-    return 0 if check(gw, names) else 1
+    args = argv[2:]
+    if args == ["--mcp-only"]:
+        return 0 if check_mcp(gw.config) else 1
+    names = args or list(gw.config.get("run_models") or gw.names())
+    models_ok = check(gw, names)
+    return 0 if check_mcp(gw.config) and models_ok else 1
 
 
 if __name__ == "__main__":

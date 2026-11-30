@@ -15,7 +15,7 @@ def setup(tmp_path, monkeypatch):
     calls = {"start": [], "stop": [], "agent": [], "key": []}
     cfg = yaml.safe_load(open(orch.ROOT / "config.example.yaml"))
     cfg["run_dir"] = str(tmp_path / "run")
-    cfg.pop("proxy")
+    cfg.pop("proxy")          # no proxy: grading runs in this process
     cfg_path = tmp_path / "config.yaml"
     cfg_path.write_text(yaml.safe_dump(cfg))
     monkeypatch.setenv("DEEPINFRA_API_KEY", "FAKE")
@@ -29,8 +29,9 @@ def setup(tmp_path, monkeypatch):
         calls["start"].append((task.task_id, tag))
         return NS(name=f"c-{tag}", task=task)
 
-    def fake_grade(att, key, model, out_dir):
-        r = {"task_id": att.task.full_id, "model": model, "hidden_tests": {"passed": 1, "total": 1, "failed": []},
+    def fake_grade_patch(task, settings, key, patch, model, out_dir):
+        calls.setdefault("graded", []).append((task.task_id, model, patch))
+        r = {"task_id": task.full_id, "model": model, "hidden_tests": {"passed": 1, "total": 1, "failed": []},
              "existing_tests_broken": [], "runtime_errors": [], "solved_strict": True, "solved_wording_ignored": True}
         (out_dir / "result.json").write_text(json.dumps(r))
         return r
@@ -47,7 +48,8 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox, "build_answer_key", fake_key)
     monkeypatch.setattr(sandbox, "start", fake_start)
     monkeypatch.setattr(sandbox, "stop", lambda att: calls["stop"].append(att.name))
-    monkeypatch.setattr(sandbox, "grade", fake_grade)
+    monkeypatch.setattr(sandbox, "grade_patch", fake_grade_patch)
+    monkeypatch.setattr(sandbox, "save_patch", lambda att: f"patch from {att.name}")
     monkeypatch.setattr(sandbox, "running_containers", lambda: [])
     monkeypatch.setattr(coding_agent.loop, "run_attempt", fake_agent)
     return cfg_path, tmp_path / "run", calls
@@ -57,13 +59,15 @@ def test_one_task_one_model_leaves_every_expected_file(setup):
     cfg, run, calls = setup
     assert orch.main([str(cfg), "--tasks", "b3f5db3728", "--models", "gpt-oss-20b"]) == 0
     out = run / "tasks/xarray-b3f5db3728/attempts/gpt-oss-20b"
-    for f in ("transcript.jsonl", "attempt.json", "result.json"):
+    for f in ("transcript.jsonl", "attempt.json", "patch.diff", "result.json"):
         assert (out / f).exists(), f
     att = json.loads((out / "attempt.json").read_text())
     assert att["task_id"] == "xarray-b3f5db3728" and att["host"] == "deepinfra"
     assert list(att) == list(json.load(open(orch.ROOT / "examples/attempt.json")))
     assert (run / "tasks/xarray-b3f5db3728/answer_key.json").exists()
     assert calls["start"] == [("b3f5db3728", "gpt-oss-20b")] and calls["stop"] == ["c-gpt-oss-20b"]
+    # the agent's container is gone before grading, and grading gets the saved change
+    assert calls["graded"] == [("b3f5db3728", "gpt-oss-20b", "patch from c-gpt-oss-20b")]
 
 
 def test_a_rerun_skips_finished_pairs_and_reuses_the_answer_key(setup):
@@ -98,3 +102,48 @@ def test_an_unknown_model_is_refused(setup):
     cfg, run, calls = setup
     with pytest.raises(SystemExit):
         orch.main([str(cfg), "--models", "gpt-5"])
+
+
+def test_the_task_builders_task_md_is_used_when_it_exists(setup):
+    cfg, run, calls = setup
+    seen = []
+    import coding_agent.loop as loop
+    real = loop.run_attempt
+
+    def spy(task_md, *a, **kw):
+        seen.append(task_md)
+        return real(task_md, *a, **kw)
+
+    import pytest as _pytest
+    mp = _pytest.MonkeyPatch()
+    mp.setattr(loop, "run_attempt", spy)
+    try:
+        built = run / "tasks/xarray-b3f5db3728/task.md"
+        built.parent.mkdir(parents=True, exist_ok=True)
+        built.write_text("# Built by the task builder\n")
+        orch.main([str(cfg), "--tasks", "b3f5db3728", "--models", "gpt-oss-20b"])
+    finally:
+        mp.undo()
+    assert seen == ["# Built by the task builder\n"]
+
+
+def test_with_mcp_set_up_grading_goes_through_the_sandbox_mcp_server(setup, monkeypatch):
+    cfg_path, run, calls = setup
+    cfg = yaml.safe_load(cfg_path.read_text())
+    cfg["proxy"] = {"base_url": "http://localhost:4000/v1", "api_key_env": "LITELLM_MASTER_KEY"}
+    monkeypatch.setenv("LITELLM_MASTER_KEY", "sk-test")
+    g = orch.Grader(cfg, settings=None, log=lambda *_: None)
+    sent = []
+
+    def post(url, body, headers, timeout):
+        sent.append((url, body["server_id"], body["name"], body["arguments"]))
+        result = {"solved_strict": True}
+        return 200, {"content": [{"type": "text", "text": json.dumps(
+            {"result": result, "tests_summary": "1 passed in 1s"})}], "isError": False}
+
+    g.mcp._post = post
+    task = NS(task_id="b3f5db3728", full_id="xarray-b3f5db3728")
+    assert g(task, "gpt-oss-20b", {}, run) == {"solved_strict": True}
+    assert sent == [("http://localhost:4000/mcp-rest/tools/call", "xarray_sandbox", "grade_patch",
+                     {"task_id": "b3f5db3728", "model": "gpt-oss-20b", "output_lines": 1,
+                      "run_folder": str(run.resolve())})]
