@@ -81,9 +81,9 @@ class Script:
 
     def task_builder(self, messages: list[dict]) -> dict:
         text = "\n".join(m.get("content") or "" for m in messages if m.get("role") == "user")
-        title = re.search(r"^PR title: (.+)$", text, re.M)
-        where = re.search(r"^Changed source files: (.+)$", text, re.M)
-        title_s = re.sub(r"\s*\(#\d+\)$", "", title.group(1).strip()) if title else "Scripted task"
+        issue = re.search(r"^What the user reported \(issue #(\d+)\)", text, re.M)
+        where = re.search(r"^Files the change touched: (.+)$", text, re.M)
+        title_s = f"Problem reported in issue {issue.group(1)}" if issue else "Problem fixed by this commit"
         body = (f"# {title_s}\n\n## What to change\n{title_s}.\n\n## Where\n"
                 f"{where.group(1).strip() if where else 'Not stated.'}\n\n## Details\n"
                 "Written by the scripted test model, not a real model.")

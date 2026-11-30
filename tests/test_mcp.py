@@ -202,7 +202,7 @@ class FakeGithub:
             return {"sha": args["sha"], "commit": {"message": "Keep lazy data lazy (#10969)\n\nbody"},
                     "files": [{"filename": "xarray/core/variable.py"}, {"filename": "xarray/tests/test_variable.py"}]}
         if tool == "pull_request_read":
-            return {"number": args["pullNumber"], "title": "Keep lazy data lazy", "body": self.pr_body}
+            return {"number": args["pullNumber"], "title": "Use `._data` in `Variable._replace`", "body": self.pr_body}
         if tool == "issue_read":
             return {"number": args["issue_number"], "title": "Copy loads data", "body": "It loads."}
         if tool == "search_pull_requests":
@@ -239,7 +239,8 @@ def test_task_builder_reads_commit_pr_and_issue_through_mcp_and_writes_task_md(t
     assert meta["status"] == "usable" and meta["pull_request"] == 10969 and meta["issues"] == [10968]
     assert (tmp_path / "out/task.md").read_text().startswith("# Keep lazy data lazy")
     prompt = client.seen[0][1]["content"]
-    assert "Changed source files: xarray/core/variable.py" in prompt and "test_variable" not in prompt
+    assert "Files the change touched: xarray/core/variable.py" in prompt and "test_variable" not in prompt
+    assert prompt.index("What the user reported (issue #10968)") < prompt.index("PR title:")
 
 
 def test_task_builder_drops_a_task_that_names_a_hidden_test_twice(tmp_path):
@@ -259,11 +260,56 @@ def test_task_builder_retries_once_and_keeps_a_clean_second_try(tmp_path):
     assert meta["status"] == "usable" and len(client.seen) == 2
 
 
-def test_the_leak_check_catches_code_from_the_fix():
-    from task_builder.agent import leaks
-    code = ["data = self._data if is_lazy else copy.copy(self.data)"]
-    assert leaks("Use `data = self._data if is_lazy else copy.copy(self.data)` there.", code, [])
-    assert not leaks("Do not load lazy data when copying.", code, [])
+FIX_DIFF = """diff --git a/xarray/core/variable.py b/xarray/core/variable.py
+--- a/xarray/core/variable.py
++++ b/xarray/core/variable.py
+@@ -1 +1 @@
+-            data = copy.copy(self.data)
++            data = copy.copy(self._data)
+"""
+CTX = {"files": ["xarray/core/variable.py", "xarray/tests/test_variable.py"],
+       "pull_request": {"number": 10969, "title": "Use `._data` in `Variable._replace` (#10969)", "body": ""},
+       "issues": [{"number": 10930, "title": "drop_encoding loads data", "body": "MemoryError on big data"}]}
+
+
+def problems_with(text, diff=FIX_DIFF, ctx=CTX, hidden=()):
+    from task_builder.agent import check
+    return check(text, diff=diff, hidden_tests=list(hidden), ctx=ctx)
+
+
+def test_the_check_passes_a_task_that_describes_only_the_problem():
+    assert problems_with(GOOD) == []
+
+
+def test_the_check_catches_a_task_that_says_what_the_fix_changed():
+    bad = GOOD.replace("Copying should not load data.", "Copy `self._data` instead of `self.data`.")
+    assert any("`self._data`" in p for p in problems_with(bad))
+
+
+def test_a_name_the_issue_itself_used_is_allowed():
+    ctx = {**CTX, "issues": [{"number": 1, "title": "x", "body": "please use self._data"}]}
+    bad = GOOD.replace("Copying should not load data.", "Use `self._data`.")
+    assert problems_with(bad, ctx=ctx) == []
+
+
+def test_the_check_catches_the_pr_title_and_code_lines_and_test_names():
+    titled = "# Use `._data` in `Variable._replace`\n\n## What to change\nx\n\n## Where\nNot stated.\n\n## Details\nNone stated."
+    assert any("pull request's title" in p for p in problems_with(titled, diff=""))
+    long_diff = "+++ b/x.py\n+        data = self._data if is_lazy else copy.copy(self.data)\n"
+    coded = GOOD + "\nUse `data = self._data if is_lazy else copy.copy(self.data)`."
+    assert any("code from the fix" in p for p in problems_with(coded, diff=long_diff))
+    assert any("hidden test name" in p for p in problems_with(GOOD + "\ntest_copy_lazy", hidden=["t.py::test_copy_lazy[x]"]))
+
+
+def test_the_check_catches_a_guessed_file_but_not_a_changed_one():
+    guessed = GOOD.replace("xarray/core/variable.py", "xarray/core/variable.py, xarray/backends/zarr.py")
+    assert problems_with(guessed) == ["names a file the change and the text never mention: xarray/backends/zarr.py"]
+
+
+def test_new_names_keep_code_like_names_and_skip_plain_words():
+    from task_builder.agent import new_names
+    diff = "+++ b/x.py\n-    x = sortby(dims)\n+    reverse = self._sort_for_interp(dims)  # sorted copy\n"
+    assert new_names(diff) == {"self._sort_for_interp", "_sort_for_interp"}
 
 
 # ---------- scripted model ----------
@@ -287,10 +333,10 @@ def test_scripted_model_writes_a_task_md_for_the_task_builder():
     from gateway.scripted_host import Script
     from task_builder.agent import SYSTEM
     s = Script({})
-    out = s.reply({"messages": [{"role": "system", "content": SYSTEM},
-                                {"role": "user", "content": "PR title: Fix it (#12)\nChanged source files: a.py"}]})
+    out = s.reply({"messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content":
+                   "What the user reported (issue #11): it breaks\n\nFiles the change touched: a.py\n\nPR title: Fix it (#12)"}]})
     text = out["choices"][0]["message"]["content"]
-    assert text.startswith("# Fix it\n") and "a.py" in text
+    assert text.startswith("# Problem reported in issue 11\n") and "a.py" in text
 
 
 def test_a_named_run_folder_must_be_under_runs_or_the_configs_own(server_env, tmp_path):
