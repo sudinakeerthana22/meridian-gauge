@@ -17,3 +17,4 @@ litellm_config.yaml
 .vscode/
 .idea/
 .DS_Store
+*.log
