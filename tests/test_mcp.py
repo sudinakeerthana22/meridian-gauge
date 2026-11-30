@@ -301,3 +301,16 @@ def test_a_named_run_folder_must_be_under_runs_or_the_configs_own(server_env, tm
     for bad in ("/etc", str(tmp_path / "elsewhere"), str(ROOT / "runs/../..")):
         with pytest.raises(ToolError, match="not allowed"):
             report.run_summary(bad)
+
+
+def test_the_check_reads_a_real_commit_so_a_bad_github_token_fails_early(key, capsys):
+    from gateway.check import check_github
+    cfg = example()
+    bad = gw("task_builder", lambda *a: reply(
+        "failed to get commit: GET https://api.github.com/...: 401 Bad credentials []", is_error=True))
+    assert check_github(cfg, bad) is False
+    out = capsys.readouterr().out
+    assert "FAIL  MCP github" in out and "token is missing or wrong" in out
+    good = gw("task_builder", lambda *a: reply({"sha": "x"}))
+    assert check_github(cfg, good) is True
+    assert "the token works" in capsys.readouterr().out

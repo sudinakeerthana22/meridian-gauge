@@ -70,7 +70,36 @@ def check_mcp(config: dict) -> bool:
             ok = False
             print(f"FAIL  MCP {name}: no tools ({(outcomes.get(name) or {}).get('status', 'not listed')}); "
                   "see the LiteLLM window for the reason")
+    if tools.get("github"):
+        ok = check_github(config) and ok
     return ok
+
+
+def check_github(config: dict, mcp=None) -> bool:
+    """Listing GitHub's tools does not contact GitHub, so a missing or wrong token still lists
+    fine. Read one real commit (free) so a token problem shows here, not in the middle of a run."""
+    import json
+    from pathlib import Path
+
+    from .mcp import McpError, McpGateway
+
+    root = Path(__file__).resolve().parent.parent
+    repo_name = Path(config.get("repo_path", "../xarray")).name
+    tasks = sorted((root / "tasks" / repo_name).glob("*/task.json"))
+    if not tasks:
+        return True
+    sha = json.loads(tasks[0].read_text())["commit"]
+    owner, repo = config.get("github_repo", "pydata/xarray").split("/", 1)
+    try:
+        mcp = mcp or McpGateway(config, agent="task_builder")
+        mcp.call("github", "get_commit", {"owner": owner, "repo": repo, "sha": sha})
+    except McpError as e:
+        hint = (" (the GitHub token is missing or wrong: restart scripts/1_gateway.sh and paste it again)"
+                if "401" in str(e) or "Bad credentials" in str(e) else "")
+        print(f"FAIL  MCP github: reading a commit from {owner}/{repo} failed{hint}: {str(e)[:200]}")
+        return False
+    print(f"ok    MCP github: read commit {sha[:10]} from {owner}/{repo} (the token works)")
+    return True
 
 
 def main(argv: list[str]) -> int:
