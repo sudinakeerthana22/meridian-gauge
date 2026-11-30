@@ -1,13 +1,162 @@
-"""Entry point: python -m orchestrator config.yaml. Guide step 4."""
+"""Run every task for every model, in order, and resume where it stopped. No AI in it.
+
+    python -m orchestrator config.yaml                                  # everything
+    python -m orchestrator config.yaml --tasks b3f5db3728 --models gpt-oss-20b
+
+Tasks come from tasks/<repo>/<id>/ (or `tasks:` in the config); models from `run_models:`.
+For each task: build the answer key once. For each model: a fresh sandbox, the coding agent,
+the grade, and the sandbox is removed. A model/task pair whose result.json exists is skipped.
+
+Files, under run_dir (README.md, "How the parts connect"):
+    tasks/<task-id>/answer_key.json
+    tasks/<task-id>/attempts/<model>/transcript.jsonl, attempt.json, patch.diff, grade.log, result.json
+    summary.json   one line per pair, rewritten after every attempt
+"""
+from __future__ import annotations
+
+import argparse
+import json
 import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
-def main(config_path: str) -> None:
-    """Load the config, create the run folder, then for each task and model:
-    build the answer key, run the agent in a fresh sandbox, grade, and clean up.
-    Skip anything whose result.json already exists."""
-    raise NotImplementedError
+def task_folders(cfg: dict, wanted: list[str] | None) -> list[Path]:
+    """Task folders, in a fixed order. `tasks:` in the config (ids) narrows the list, and so
+    does --tasks; ids may be short ("b3f5db3728") or full ("xarray-b3f5db3728")."""
+    repo = Path(cfg.get("repo_path", "../xarray")).name
+    base = ROOT / "tasks" / repo
+    folders = sorted(p for p in base.iterdir() if (p / "task.json").exists()) if base.exists() else []
+    for ids in (cfg.get("tasks"), wanted):
+        if ids:
+            short = {str(i).split("-")[-1] for i in ids}
+            folders = [f for f in folders if f.name in short]
+            missing = short - {f.name for f in folders}
+            if missing:
+                raise SystemExit(f"no task folder for: {', '.join(sorted(missing))} (looked in {base})")
+    return folders
+
+
+def attempt_json(task_id: str, host: str, result) -> dict:
+    """attempt.json in the shared format (examples/attempt.json)."""
+    fields = result.attempt_fields()
+    return {"task_id": task_id, "model_requested": fields["model_requested"],
+            "model_served": fields["model_served"], "host": host, "ended": fields["ended"],
+            "steps": fields["steps"], "minutes": fields["minutes"], "tokens_in": fields["tokens_in"],
+            "tokens_out": fields["tokens_out"], "cost_usd": fields["cost_usd"], "gpu_hours": 0.0}
+
+
+def run_one(task, model: str, gateway, settings, key: dict, out: Path, limits, log=print) -> dict:
+    """One model on one task: fresh sandbox, agent, grade, sandbox removed (even on Ctrl+C)."""
+    from coding_agent.loop import run_attempt
+    from coding_agent.model_client import message_to_json
+    from coding_agent.sandbox import DockerSandbox
+    from sandbox import grade, start, stop
+
+    out.mkdir(parents=True, exist_ok=True)
+    client = gateway.get_client(
+        model, on_retry=lambda e, wait: log(f"    {type(e).__name__}; waiting {wait:.0f}s"))
+    attempt = start(task, settings, model)
+    try:
+        with open(out / "transcript.jsonl", "w", encoding="utf-8") as fh:
+            def save(message: dict) -> None:
+                fh.write(message_to_json(message) + "\n")
+                fh.flush()
+            result = run_attempt(task.folder.joinpath("task.md").read_text(encoding="utf-8"),
+                                 DockerSandbox(attempt.name), client, limits, on_message=save)
+        (out / "attempt.json").write_text(
+            json.dumps(attempt_json(task.full_id, client.host, result), indent=2) + "\n")
+        log(f"    agent: {result.ended} after {result.steps} steps, {result.minutes:.1f} min, "
+            f"${result.cost_usd:.4f}" + (f" ({result.error})" if result.error else ""))
+        graded = grade(attempt, key, model=model, out_dir=out)   # writes patch.diff, result.json
+    finally:
+        stop(attempt)
+    return graded
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="python -m orchestrator", description=__doc__.splitlines()[0])
+    p.add_argument("config", nargs="?", default="config.yaml")
+    p.add_argument("--tasks", nargs="+", help="only these task ids")
+    p.add_argument("--models", nargs="+", help="only these models (default: run_models)")
+    a = p.parse_args(argv)
+
+    import yaml
+    from coding_agent.loop import Limits
+    from gateway import GatewayError, load_gateway
+    from sandbox import Settings, Task, build_answer_key, load_answer_key, running_containers
+
+    gateway = load_gateway(a.config)
+    cfg = gateway.config
+    models = a.models or list(cfg.get("run_models") or [])
+    if not models:
+        p.error("no models: add run_models: to the config or pass --models")
+    for m in models:
+        if m not in gateway.models:
+            p.error(f"no model called '{m}' in the config. Valid names: {', '.join(gateway.names())}")
+    settings = Settings.from_config(cfg)
+    limits = Limits.from_config(cfg.get("budgets"))
+    run_dir = Path(cfg.get("run_dir", "runs/run-01"))
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))  # what this run used
+    folders = task_folders(cfg, a.tasks)
+    print(f"{len(folders)} task(s) x {len(models)} model(s) -> {run_dir}")
+
+    summary_path = run_dir / "summary.json"
+    summary: dict = json.loads(summary_path.read_text()) if summary_path.exists() else {}
+    t0 = time.monotonic()
+    failures = 0
+    try:
+        for folder in folders:
+            task = Task.load(folder)
+            tdir = run_dir / "tasks" / task.full_id
+            key_path = tdir / "answer_key.json"
+            if not key_path.exists():
+                print(f"{task.full_id}: building the answer key")
+                build_answer_key(task, settings, tdir)
+            key = load_answer_key(key_path)
+            if not key.get("usable", True):
+                print(f"{task.full_id}: SKIPPED, answer key not usable: {'; '.join(key.get('problems', []))}")
+                continue
+            for model in models:
+                out = tdir / "attempts" / model
+                label = f"{task.full_id} / {model}"
+                if (out / "result.json").exists():
+                    print(f"{label}: done already, skipping")
+                    r = json.loads((out / "result.json").read_text())
+                else:
+                    print(f"{label}: running")
+                    try:
+                        r = run_one(task, model, gateway, settings, key, out, limits)
+                    except (GatewayError, RuntimeError, OSError) as e:
+                        failures += 1
+                        print(f"    FAILED: {e}")
+                        summary[label] = {"error": str(e)}
+                        summary_path.write_text(json.dumps(summary, indent=1) + "\n")
+                        continue
+                    print(f"    grade: hidden {r['hidden_tests']['passed']}/{r['hidden_tests']['total']}, "
+                          f"solved={r['solved_strict']}")
+                att = json.loads((out / "attempt.json").read_text()) if (out / "attempt.json").exists() else {}
+                summary[label] = {"solved_strict": r["solved_strict"],
+                                  "solved_wording_ignored": r["solved_wording_ignored"],
+                                  "ended": att.get("ended"), "cost_usd": att.get("cost_usd"),
+                                  "minutes": att.get("minutes")}
+                summary_path.write_text(json.dumps(summary, indent=1) + "\n")
+    except KeyboardInterrupt:
+        print("\nStopped. The current sandbox was removed; run the same command again to continue.")
+        return 130
+
+    done = [v for v in summary.values() if "solved_strict" in v]
+    cost = sum(v.get("cost_usd") or 0 for v in done)
+    print(f"\nFinished in {(time.monotonic() - t0) / 60:.1f} min: {sum(v['solved_strict'] for v in done)}"
+          f"/{len(done)} solved, ${cost:.4f} spent, {failures} failed this time. See {summary_path}")
+    left = running_containers()
+    if left:
+        print(f"WARNING: containers still running: {' '.join(left)} (python -m sandbox cleanup)")
+    return 0 if not failures and not left else 1
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "config.yaml")
+    sys.exit(main())
