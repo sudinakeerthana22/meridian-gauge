@@ -16,12 +16,27 @@ a pull request before any code is written (see the build guide).
 
 | Folder | Part |
 | --- | --- |
-| `sandbox/` (exists) | Sandbox and test runner |
-| `gateway/` | Model gateway |
-| `coding_agent/` (exists) | Coding agent |
-| `orchestrator/` (exists) | Orchestrator |
-| `task_builder/` | Task builder agent (turns commits into fair tasks) |
-| `reporter/` | Reporter |
+| `sandbox/` | Sandbox and test runner |
+| `gateway/` | Model gateway (LiteLLM: models on DeepInfra, and the MCP gateway) |
+| `coding_agent/` | Coding agent |
+| `orchestrator/` | Orchestrator |
+| `task_builder/` | Task builder agent (turns commits into fair tasks, reads GitHub through MCP) |
+| `reporter/` | Reporter agent (report through the report MCP server) |
+| `mcp_servers/` | Our MCP servers: `xarray_sandbox` and `report` ([README](mcp_servers/README.md)) |
+| `pipeline/` | The whole flow in one command |
+
+## Run it
+
+With the LiteLLM proxy running ([gateway/README.md](gateway/README.md)) and Docker:
+
+```bash
+python -m gateway.check config.yaml                                  # models and MCP servers answer
+python -m pipeline config.yaml --tasks b3f5db3728 --models scripted --agent-model scripted   # free
+python -m pipeline config.yaml --tasks b3f5db3728 --models gpt-oss-20b                     # ~$0.02
+python -m pipeline config.yaml                                       # all tasks x run_models
+```
+
+The report is written to `<run_dir>/report/report.html`.
 
 Shared by everyone: `examples/` (the file formats parts pass to each other), `tasks/` (the
 tasks, one folder each) and `tests/`.
@@ -32,6 +47,7 @@ tasks, one folder each) and `tests/`.
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+pip install 'litellm[proxy]==1.111.1'   # the gateway's proxy and MCP gateway
 cp .env.example .env               # then add your own API keys
 cp config.example.yaml config.yaml
 docker run --rm hello-world        # Docker must work

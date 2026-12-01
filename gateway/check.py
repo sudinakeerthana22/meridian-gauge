@@ -1,0 +1,119 @@
+"""Check that every model in run_models answers through the gateway, before a paid run.
+
+    python -m gateway.check config.yaml            # every model in run_models
+    python -m gateway.check config.yaml gemma-4-31b
+
+Each model gets one tiny request that offers one tool, so it also shows whether the model can
+call tools. It costs a fraction of a cent per model. With MCP set up, it then asks LiteLLM for
+each MCP server's tools (free). Exit code 0 means every model answered and every server is up.
+
+    python -m gateway.check config.yaml --mcp-only    # only the MCP servers (free)
+"""
+from __future__ import annotations
+
+import sys
+
+from . import GatewayError, load_gateway
+
+TOOLS = [{"type": "function", "function": {
+    "name": "read_file", "description": "Read a file in the repository.",
+    "parameters": {"type": "object", "properties": {"path": {"type": "string"}},
+                   "required": ["path"]}}}]
+MESSAGES = [{"role": "user", "content": "Use the read_file tool to open README.md."}]
+
+
+def check(gateway, names: list[str]) -> bool:
+    all_ok = True
+    for name in names:
+        try:
+            client = gateway.get_client(name)
+            r = client.chat(list(MESSAGES), TOOLS)
+        except GatewayError as e:
+            all_ok = False
+            print(f"FAIL  {name}: {e}")
+            continue
+        tool = r.tool_calls[0].name if r.tool_calls else "none (answered in text)"
+        print(f"ok    {name}: host={client.host} served={r.model_served or '?'} tool call={tool} "
+              f"tokens={r.tokens_in}+{r.tokens_out} cost=${r.cost_usd:.6f} time={r.seconds:.1f}s")
+    return all_ok
+
+
+def check_mcp(config: dict) -> bool:
+    """Ask the LiteLLM proxy which tools each MCP server offers."""
+    import json
+    import os
+    import urllib.request
+
+    servers = list(((config.get("mcp") or {}).get("servers") or {}))
+    proxy = config.get("proxy") or {}
+    if not servers or not proxy.get("base_url"):
+        return True
+    base = proxy["base_url"].rstrip("/").removesuffix("/v1")
+    key = os.environ.get(proxy.get("api_key_env", "LITELLM_MASTER_KEY"), "")
+    req = urllib.request.Request(f"{base}/mcp-rest/tools/list", headers={"Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            data = json.loads(resp.read())
+    except Exception as e:  # noqa: BLE001 - report any failure to reach the proxy
+        print(f"FAIL  MCP: could not list tools through LiteLLM at {base} ({e})")
+        return False
+    tools: dict[str, list[str]] = {}
+    for t in data.get("tools") or []:
+        server = (t.get("mcp_info") or {}).get("server_name", "?")
+        tools.setdefault(server, []).append(t.get("name", "?"))
+    outcomes = data.get("server_outcomes") or {}
+    ok = True
+    for name in servers:
+        if tools.get(name):
+            print(f"ok    MCP {name}: {', '.join(sorted(tools[name]))}")
+        else:
+            ok = False
+            print(f"FAIL  MCP {name}: no tools ({(outcomes.get(name) or {}).get('status', 'not listed')}); "
+                  "see the LiteLLM window for the reason")
+    if tools.get("github"):
+        ok = check_github(config) and ok
+    return ok
+
+
+def check_github(config: dict, mcp=None) -> bool:
+    """Listing GitHub's tools does not contact GitHub, so a missing or wrong token still lists
+    fine. Read one real commit (free) so a token problem shows here, not in the middle of a run."""
+    import json
+    from pathlib import Path
+
+    from .mcp import McpError, McpGateway
+
+    root = Path(__file__).resolve().parent.parent
+    repo_name = Path(config.get("repo_path", "../xarray")).name
+    tasks = sorted((root / "tasks" / repo_name).glob("*/task.json"))
+    if not tasks:
+        return True
+    sha = json.loads(tasks[0].read_text())["commit"]
+    owner, repo = config.get("github_repo", "pydata/xarray").split("/", 1)
+    try:
+        mcp = mcp or McpGateway(config, agent="task_builder")
+        mcp.call("github", "get_commit", {"owner": owner, "repo": repo, "sha": sha})
+    except McpError as e:
+        hint = (" (the GitHub token is missing or wrong: restart scripts/1_gateway.sh and paste it again)"
+                if "401" in str(e) or "Bad credentials" in str(e) else "")
+        print(f"FAIL  MCP github: reading a commit from {owner}/{repo} failed{hint}: {str(e)[:200]}")
+        return False
+    print(f"ok    MCP github: read commit {sha[:10]} from {owner}/{repo} (the token works)")
+    return True
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2:
+        print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
+        return 2
+    gw = load_gateway(argv[1])
+    args = argv[2:]
+    if args == ["--mcp-only"]:
+        return 0 if check_mcp(gw.config) else 1
+    names = args or list(gw.config.get("run_models") or gw.names())
+    models_ok = check(gw, names)
+    return 0 if check_mcp(gw.config) and models_ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

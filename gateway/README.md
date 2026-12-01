@@ -37,22 +37,42 @@ subtracts it from its time limit).
 
 `python -m coding_agent` already gets its client from the gateway. The agent's loop is unchanged.
 
-## Going through LiteLLM
+## Going through LiteLLM to DeepInfra
 
-**Proxy mode needs the `litellm` package** (`pip install 'litellm[proxy]'`). It is not in
-`requirements.txt`, because direct mode and the tests do not need it.
+All four models (gpt-oss-20b, gpt-oss-120b, Gemma 4 31B, Qwen3.8-27B) are served by DeepInfra,
+and every call goes through the LiteLLM proxy. `config.example.yaml` is already set up for this.
 
-1. Generate the proxy's config from `config.yaml` (the model list stays in one place):
+1. **Key.** Make a DeepInfra account, set a spending limit (about $20), create an API key, and
+   put it in `.env` as `DEEPINFRA_API_KEY=...`. Also set `LITELLM_MASTER_KEY=sk-` followed by
+   any long random string you choose (it only protects your own proxy).
+2. **Install LiteLLM** (only needed for the proxy, so it is not in `requirements.txt`):
+   `pip install 'litellm[proxy]==1.111.1'`
+3. **Config.** `cp config.example.yaml config.yaml`, then make the proxy's config from it, so the
+   model list lives in one place:
    `python -m gateway.litellm_config config.yaml > litellm_config.yaml`
-2. Start the proxy: `litellm --config litellm_config.yaml --port 4000` 
-   Host keys come from `.env`; the proxy reads them from the environment.
-3. Add to `config.yaml`:
-   ```yaml
-   proxy:
-     base_url: http://localhost:4000/v1
-     api_key_env: LITELLM_MASTER_KEY
-   ```
-   Every call now goes to the proxy with that one key. Remove the section to call hosts directly.
+4. **Start the proxy** in its own terminal, with the keys loaded. `LITELLM_ENABLE_MCP_STDIO=true`
+   lets it run the MCP servers ([mcp_servers/README.md](../mcp_servers/README.md)):
+   `set -a; source .env; set +a; LITELLM_ENABLE_MCP_STDIO=true litellm --config litellm_config.yaml --port 4000`
+5. **Check** (a fraction of a cent): `python -m gateway.check config.yaml`
+   Every model should print `ok` and `tool call=read_file`, and every MCP server `ok` with its
+   tools. Exit code 0 means all answered.
+
+**Free test model.** `python -m gateway.scripted_host config.yaml` serves a stand-in model
+called `scripted` (it applies the task's real change through the agent's tools). Use it with
+`--models scripted` to test the whole flow for $0.
+
+The gateway client sends every call to the proxy with the one `LITELLM_MASTER_KEY`; the proxy
+holds the DeepInfra key. To skip the proxy and call DeepInfra directly, delete the `proxy:`
+section from `config.yaml` (step 4 is then not needed).
+
+Things to know:
+- Through the proxy, the reply names the model by our config name (LiteLLM's alias), so the
+  wrong-model check can only confirm the proxy's choice. The proxy's config is generated from
+  `config.yaml`, which is what makes that safe. Calling DeepInfra directly checks DeepInfra's own id.
+- DeepInfra serves Gemma 4 31B in fp8. Say so in the report.
+- Prices in `config.example.yaml` were checked on 2026-11-30. Confirm them on each model's
+  DeepInfra page before a paid run, and use the standard ids (not `-turbo`, `:flex` or `-Ultra`).
+- The commented `qwen3.8-2.4t` entry is an optional big-model comparison at about $1 a task.
 
 ## Errors
 
