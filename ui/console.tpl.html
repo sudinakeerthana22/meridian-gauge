@@ -258,6 +258,25 @@ pre.code .cm{color:var(--code-dim)}
   .crumb{display:none}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+/* Download menu (report step) */
+.dl{position:relative}
+.dl>summary{list-style:none;cursor:pointer}
+.dl>summary::-webkit-details-marker{display:none}
+.dl-menu{position:absolute;right:0;top:calc(100% + 6px);z-index:20;min-width:250px;padding:6px;background:var(--panel);
+  border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.18)}
+.dl-menu a,.dl-menu button{display:block;width:100%;text-align:left;padding:8px 10px;border:0;border-radius:6px;background:none;
+  color:var(--ink);font:inherit;font-size:13.5px;text-decoration:none;cursor:pointer}
+.dl-menu a:hover,.dl-menu button:hover{background:var(--sunk)}
+.dl-menu .off{color:var(--ink-3);cursor:default;pointer-events:none}
+.dl-menu hr{border:0;border-top:1px solid var(--line-2);margin:6px 4px}
+.dl-menu small{display:block;color:var(--ink-3);font-size:12px}
+/* Print / save as PDF: only the report itself */
+@media print{
+  header.top,#steps,#plan,.toolbar,#toast{display:none!important}
+  body,.shell,main.panel{background:#fff!important;color:#000!important;display:block!important;max-width:none!important;margin:0!important;box-shadow:none!important;border:0!important}
+  .tbl-wrap,.mx{overflow:visible!important}
+  details{display:block} details>*{display:block}
+}
 </style>
 
 <header class="top">
@@ -608,7 +627,7 @@ async function liveStart(){
 async function livePoll(){
   let st; try{ const r=await fetch("/api/status?run="+encodeURIComponent(S.cfg.run)); st=await r.json(); if(!r.ok) throw new Error(st.error); }
   catch(e){ return; }
-  DATA.cells=st.data.cells||{}; S.run.current=st.current; S.run.srv=st.log||[]; S.run.secs=st.seconds||0;
+  DATA.cells=st.data.cells||{}; S.run.reportFiles=st.report_files||[]; S.run.current=st.current; S.run.srv=st.log||[]; S.run.secs=st.seconds||0;
   if(!st.running && S.run.state==="running"){
     clearInterval(poller); poller=null; S.run.state="done"; S.run.stopped=st.exit===130;
     render(); toast(st.exit===0?"Run finished. The report is ready.":st.exit===130?"Run stopped. The report shows the attempts that finished; no sandbox is left running.":`The run ended with errors (exit code ${st.exit}). See the pipeline output.`);
@@ -757,6 +776,7 @@ function reportData(){
 }
 function findings(R){
   const out=[], by=f=>[...R.M].sort(f);
+  if(!R.M.some(x=>x.n)) return ["No graded attempts yet for the selected tasks and models. Pick the tasks and models this run used (steps 2 and 3), or wait for the run to finish."];
   const best=by((a,b)=>b.rate-a.rate||a.cpa-b.cpa)[0];
   out.push(`<b>${esc(best.m)}</b> solved the most: ${best.solved} of ${best.n} (${Math.round(best.rate*100)}%).`);
   const free=R.M.filter(x=>MK[x.m].group==="self"); if(free.length){ const f=by((a,b)=>b.rate-a.rate).find(x=>MK[x.m].group==="self");
@@ -816,7 +836,7 @@ function viewReport(){
   const maxCat=Math.max(1,...R.M.flatMap(x=>Object.values(x.cats)));
   const stopNames={finished:"declared done",step_limit:"step limit",cost_cap:"cost cap",cost_limit:"cost cap",time_limit:"time limit",error:"error"};
   return `<div class="panel-head"><div style="flex:1 1 100%"><div class="rep-head"><div><div class="eyebrow">Step 6 · generated ${new Date().toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"})}</div><h2>Model analysis: ${esc(REPO.name)}</h2></div>
-    <button class="btn small" id="copyMd">${ICON.copy} Copy as Markdown</button></div>
+    <div class="toolbar">${downloadsHtml()}</div></div>
     <p class="headline" style="margin-top:12px">${F[0]} ${F[1]?F[1]:""}</p></div></div>
   <div class="panel-body">
     <div class="tiles">
@@ -879,11 +899,37 @@ function markdown(){
     `Token cost is logged tokens × the prices in config.yaml, the same basis for every model.`];
   return L.join("\n");
 }
+// The ways to take the report away, in one menu (the run's other files stay in its report folder). File items are the reporter's files for this
+// run: live, served by python -m ui.serve once written; offline (console.html in the run's report
+// folder), the files next to it.
+const REPORT_FILES=[["html","report.html","Report (HTML)","the report with its charts"],
+  ["full","attempts_full.csv","Data (CSV)","every field, one row per attempt, for Excel or Sheets"]];
+function downloadsHtml(){
+  const have=k=>!LIVE||(S.run.reportFiles||[]).includes(k);
+  const item=([k,rel,label,hint])=>{
+    const href=LIVE?`/api/report?run=${encodeURIComponent(S.cfg.run)}&file=${k}`:rel;
+    return have(k)?`<a href="${href}" download>${esc(label)}<small>${esc(hint)}</small></a>`
+                  :`<a class="off">${esc(label)}<small>written when the run finishes</small></a>`;
+  };
+  return `<details class="dl" id="dlBar"><summary class="btn small">Download ▾</summary><div class="dl-menu">
+    <button id="printPdf">Save as PDF<small>prints only the report</small></button>
+    ${item(REPORT_FILES[0])}${item(REPORT_FILES[1])}
+    <button id="copyMd">Copy as Markdown<small>this analysis, to paste anywhere</small></button></div></details>`;
+}
 function bindReport(){
   const on=(id,f)=>{const el=$("#"+id); if(el) el.onclick=f;};
   on("repRun",()=>{go("run"); startRun();});
   on("repNow",()=>{ const sc=schedule(); S.run={...S.run,plan:sc.plan,end:sc.end,seen:new Set(),log:[]}; finishRun(); });
-  on("copyMd",()=>copy(markdown(),"Report copied as Markdown"));
+  const bindMenu=()=>{
+    on("printPdf",()=>{ $("#dlBar").open=false; setTimeout(()=>window.print(),50); });
+    on("copyMd",()=>{ $("#dlBar").open=false; copy(markdown(),"Report copied as Markdown"); });
+    $("#dlBar")?.querySelectorAll("a[href]").forEach(a=>a.addEventListener("click",()=>{ $("#dlBar").open=false; }));
+  };
+  bindMenu();
+  if(!window._dlClose){ window._dlClose=true;   // a click outside the menu closes it
+    document.addEventListener("click",e=>{ const m=$("#dlBar"); if(m&&m.open&&!m.contains(e.target)) m.open=false; }); }
+  if(LIVE) fetch("/api/status?run="+encodeURIComponent(S.cfg.run)).then(r=>r.json()).then(st=>{   // files written since
+    S.run.reportFiles=st.report_files||[]; const bar=$("#dlBar"); if(bar){ bar.outerHTML=downloadsHtml(); bindMenu(); } }).catch(()=>{});
   drawReport();
 }
 
