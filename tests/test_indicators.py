@@ -79,3 +79,44 @@ def test_pytest_time_is_read_from_the_summary_line(tmp_path):
     log = tmp_path / "g.log"
     log.write_text("== 542 passed, 71 skipped, 8 xfailed in 4.41s ==\nusing dumb terminal settings.\n")
     assert read_test_seconds(log) == 4.41 and read_test_seconds(tmp_path / "none.log") is None
+
+
+# ---- maintainability ----
+
+def test_maintainability_of_a_change(tmp_path):
+    from mcp_servers.indicators import maintainability
+    before = "def f(x):\n    return 0\n"
+    after = ("def f(x):\n    for i in x:\n        if i:\n            return 1\n    return 0\n\n\n"
+             "def helper(y):\n    value = compute_something(y) + 1\n    value = compute_something(y) + 1\n    return value\n\n\n"
+             "def _private():\n    pass\n")
+    patch = ("diff --git a/m.py b/m.py\n+++ b/m.py\n+    for i in x:\n+        if i:\n+            return 1\n"
+             "+def helper(y):\n+    value = compute_something(y) + 1\n+    value = compute_something(y) + 1\n+    return value\n")
+    out = maintainability({"m.py": (before, after)}, patch)
+    assert out["nesting_added"] == 2          # f went from depth 0 to a loop with an if inside
+    assert out["function_growth"] == 4        # helper is new: 4 lines
+    assert out["new_functions"] == 2 and out["undocumented_new"] == 1  # _private is not public
+    assert out["duplicate_lines_added"] == 2
+    names = {f["name"]: f for f in out["functions_touched"]}
+    assert names["f"]["depth_before"] == 0 and names["f"]["depth_after"] == 2 and names["helper"]["new"]
+
+
+def test_untouched_functions_are_ignored():
+    from mcp_servers.indicators import maintainability
+    src = "def a():\n    if 1:\n        return 2\n"
+    out = maintainability({"m.py": (src, src + "\nX = 1\n")}, "diff --git a/m.py b/m.py\n+X = 1\n")
+    assert out["functions_touched"] == [] and out["nesting_added"] == 0 and out["new_functions"] == 0
+
+
+def test_compute_records_maintainability_and_the_real_fix(tmp_path):
+    repo, task = repo_with_fix(tmp_path)
+    same = git(repo, "diff", task["parent"], task["commit"], "--", "pkg/mod.py")
+    out = compute(attempt(tmp_path, same + "\n", 4.0, 4.0), task, repo)
+    assert out["version"] == 2
+    assert out["nesting_added"] == 1 and out["new_functions"] == 0 and out["duplicate_lines_added"] == 0
+    assert out["fix"]["nesting_added"] == 1 and out["fix"]["complexity_added"] == 1
+    assert out["functions_touched"][0]["name"] == "f"
+    try:
+        import radon  # noqa: F401
+        assert out["mi_change"] is not None
+    except ImportError:
+        assert out["mi_change"] is None

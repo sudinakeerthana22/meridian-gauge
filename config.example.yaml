@@ -83,6 +83,11 @@ reporter:
   model: gpt-oss-20b         # writes the short summary at the top of the report
   # baseline: some-model   # optional: a model in the run to compare costs against (savings section)
 
+# Quality, maintainability and performance metrics (not scored), in the report and the console.
+# All are shown by default; to show only some, list their keys (see mcp_servers/metrics.py):
+# metrics:
+#   show: [size_vs_fix, new_lint, complexity_added, mi_change, test_time_vs_fix]
+
 # MCP servers, run by the LiteLLM proxy and served at http://localhost:4000/mcp
 # (mcp_servers/README.md). The proxy must be started with LITELLM_ENABLE_MCP_STDIO=true.
 mcp:

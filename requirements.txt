@@ -2,3 +2,5 @@ openai>=1.40
 pyyaml>=6.0
 pandas>=2.0
 pytest>=8.0
+ruff>=0.5          # "New lint" metric
+radon>=6.0         # "MI change" metric (Maintainability Index)

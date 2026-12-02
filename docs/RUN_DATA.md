@@ -30,7 +30,7 @@ report on**, for example `zip -r final-4models.zip runs/final-4models -x '*/sand
 | `patch.diff` | The model's change. |
 | `result.json` | The grade: hidden tests passed/total/failed and which passed, existing tests checked and broken, runtime errors, failure messages, tests seen, timeout, pytest exit code, grading time, solved (strict, and with wording ignored). |
 | `grade.log` | The full pytest output from grading. |
-| `indicators.json` | The six indicators (not scored): size vs the real fix, unrelated files, test edits, complexity added, new lint, test time vs the real fix. |
+| `indicators.json` | The inputs for the quality, maintainability and performance metrics (not scored; listed in `mcp_servers/metrics.py`): lines and files changed, size vs the real fix, unrelated files, test edits, complexity added (and vs the fix), lint before and after, nesting added, function growth, new and undocumented functions, duplicated lines, Maintainability Index change, test time vs the fix; every function touched (lines, nesting, complexity before and after, docstring); and the same figures for the real fix under `fix`. |
 
 ## Report folder: `report/`
 

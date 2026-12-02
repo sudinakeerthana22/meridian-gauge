@@ -45,19 +45,23 @@ to load are "broke the code", a test that passed before and now fails is "broke 
 behaviour", and a fix that is right except for an error message's text is
 "only an error message's wording differed".
 
-## Quality and performance indicators (not scored)
+## Quality, maintainability and performance (not scored)
 
 Pass/fail on the hidden tests is the only score. Alongside it, the report and the console show
-automatic indicators from `mcp_servers/indicators.py`, compared with the real fix:
+16 metrics in three groups, compared with the real fix where that makes sense:
 
-| Indicator | How |
+| Group | Metrics |
 |---|---|
-| Size ×fix | median lines changed ÷ the real fix's (code files only) |
-| Unrelated | attempts changing code files the real fix did not touch |
-| Test edits | attempts that edited test files (grading ignores them) |
-| Cx added / Cx vs fix | cyclomatic complexity added to the changed files (Python `ast`), and minus the real fix's |
-| New lint | new `ruff` findings in the changed files (`pip install ruff`; shows "–" without it) |
-| Speed ×fix | median test-run time ÷ the real fix's, solved attempts only |
+| Quality | Size ×fix, Unrelated files, Test edits, Broke tests, New lint (`ruff`) |
+| Maintainability | Complexity added, Complexity vs fix, Nesting added, Function growth, No docstring, Duplicated lines, MI change (`radon`) |
+| Performance | Speed ×fix (test time vs the real fix, solved attempts), Minutes per solve, Steps, Tokens per solve |
 
-They need the local repository (`repo_path`) and are cached as `indicators.json` in each attempt
-folder. Calibrated quality, maintainability and performance scoring is outside the MVP.
+The list, what each one means and how it is summarised live in one place,
+`mcp_servers/metrics.py`; the report and the console both read it, so they always agree. To show
+only some, list their keys under `metrics: show:` in the config. `pip install -r requirements.txt`
+installs `ruff` and `radon`; without them New lint and MI change show "–".
+
+The inputs are computed per attempt by `mcp_servers/indicators.py` (needs the local repository,
+`repo_path`) and cached as `indicators.json`, with every raw figure: lint counts before and after,
+each function touched (lines, nesting and complexity before and after, docstring) and the same
+figures for the real fix. A metric added later can be computed from runs already done.

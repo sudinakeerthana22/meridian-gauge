@@ -16,12 +16,26 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import metrics
 from .common import MCPServer, ROOT, ToolError, load_config, run_dir
 
 mcp = MCPServer("report", instructions="Numbers and the written report for a Meridian Gauge run.")
 
 
 # ---------- reading the run folder ----------
+
+INDICATOR_FIELDS = ("lines_changed", "files_changed", "size_vs_fix", "edited_tests", "complexity_added",
+                    "complexity_vs_fix", "new_lint_issues", "nesting_added", "function_growth",
+                    "new_functions", "undocumented_new", "duplicate_lines_added", "mi_change",
+                    "test_seconds", "test_time_vs_fix")
+
+
+def indicator_fields(ind: dict) -> dict:
+    """The per-attempt metric inputs from indicators.json (one flat value each)."""
+    out = {k: ind.get(k) for k in INDICATOR_FIELDS}
+    out["unrelated_files"] = len(ind["unrelated_files"]) if ind.get("unrelated_files") is not None else None
+    return out
+
 
 def collect(run: Path, cfg: dict | None = None) -> list[dict]:
     """One row per attempt that has a result.json. With the config, also each attempt's quality
@@ -48,22 +62,18 @@ def collect(run: Path, cfg: dict | None = None) -> list[dict]:
             "minutes": attempt.get("minutes", 0.0),
             "tokens_in": attempt.get("tokens_in", 0),
             "tokens_out": attempt.get("tokens_out", 0),
+            "tokens": (attempt.get("tokens_in") or 0) + (attempt.get("tokens_out") or 0),
             "cost_usd": attempt.get("cost_usd", 0.0),
             "host": attempt.get("host", ""),
         })
         if cfg is not None:
             tid = rows[-1]["task_id"].split("-", 1)[-1]
             ind = for_attempt(folder, ROOT / "tasks" / repo.name / tid / "task.json", repo) or {}
-            rows[-1].update({
-                "lines_changed": ind.get("lines_changed"), "size_vs_fix": ind.get("size_vs_fix"),
-                "unrelated_files": len(ind["unrelated_files"]) if ind.get("unrelated_files") is not None else None,
-                "edited_tests": ind.get("edited_tests"), "complexity_added": ind.get("complexity_added"),
-                "complexity_vs_fix": ind.get("complexity_vs_fix"), "new_lint_issues": ind.get("new_lint_issues"),
-                "test_seconds": ind.get("test_seconds"), "test_time_vs_fix": ind.get("test_time_vs_fix")})
+            rows[-1].update(indicator_fields(ind))
     return rows
 
 
-def summarize(rows: list[dict]) -> dict:
+def summarize(rows: list[dict], cfg: dict | None = None) -> dict:
     models: dict[str, dict] = {}
     for r in rows:
         m = models.setdefault(r["model"], {"attempts": 0, "solved_strict": 0, "solved_wording_ignored": 0,
@@ -89,12 +99,12 @@ def summarize(rows: list[dict]) -> dict:
         m["avg_steps"] = round(m["steps"] / n, 1)
         del m["minutes"], m["steps"]
     for name, m in models.items():
-        m["indicators"] = indicator_summary([r for r in rows if r["model"] == name])
+        m["indicators"] = metrics.summarize([r for r in rows if r["model"] == name], cfg)
     tasks: dict[str, dict] = {}
     for r in rows:
         tasks.setdefault(r["task_id"], {})[r["model"]] = "solved" if r["solved_strict"] else (
             "wording only" if r["solved_wording_ignored"] else "not solved")
-    return {"attempts": len(rows), "models": models, "tasks": tasks,
+    return {"attempts": len(rows), "models": models, "tasks": tasks, "metrics": metrics.as_dicts(cfg),
             "total_cost_usd": round(sum(r["cost_usd"] or 0 for r in rows), 6)}
 
 
@@ -111,31 +121,7 @@ def _median(xs):
     return round(xs[mid] if len(xs) % 2 else (xs[mid - 1] + xs[mid]) / 2, 2)
 
 
-def indicator_summary(rows: list[dict]) -> dict | None:
-    """Per-model indicators (not scored). Size and complexity over attempts that changed code;
-    test time only over solved attempts, where it is comparable with the real fix."""
-    if not rows or "size_vs_fix" not in rows[0]:
-        return None
-    changed = [r for r in rows if r.get("lines_changed")]
-    lint = [r["new_lint_issues"] for r in changed if r.get("new_lint_issues") is not None]
-    return {
-        "attempts_with_changes": len(changed),
-        "size_vs_fix": _median([r["size_vs_fix"] for r in changed]),
-        "unrelated_files": sum(1 for r in changed if r.get("unrelated_files")),
-        "edited_tests": sum(1 for r in rows if r.get("edited_tests")),
-        "complexity_added": _mean([r["complexity_added"] for r in changed]),
-        "complexity_vs_fix": _mean([r["complexity_vs_fix"] for r in changed]),
-        "new_lint_issues": sum(lint) if lint else None,
-        "test_time_vs_fix": _median([r["test_time_vs_fix"] for r in rows if r["solved_strict"]]),
-        "solved_timed": sum(1 for r in rows if r["solved_strict"] and r.get("test_time_vs_fix") is not None),
-    }
-
-
-INDICATOR_NOTE = ("Indicators, not scored. Pass/fail on the hidden tests is the only score; calibrated "
-                  "quality, maintainability and performance scoring is outside the MVP. Size is the "
-                  "median of the change's lines over the real fix's (1.0 = same size); complexity is "
-                  "cyclomatic complexity added per change; test time is the median of the task's test run "
-                  "against the real fix's, over solved attempts only (broken code changes what tests do).")
+INDICATOR_NOTE = metrics.NOTE
 
 
 def _x(v, unit=""):
@@ -280,16 +266,7 @@ def render_markdown(s: dict, summary_text: str, when: str) -> str:
     for name, m in s["models"].items():
         lines.append(f"| {name} | {m['solved_strict']}/{m['attempts']} | {m['solved_wording_ignored']}/{m['attempts']} "
                      f"| ${m['cost_usd']:.4f} | ${m['cost_per_task']:.4f} | {m['avg_minutes']} | {m['avg_steps']} |")
-    if any(m.get("indicators") for m in s["models"].values()):
-        lines += ["", "## Quality and performance indicators (not scored)", "",
-                  "| Model | Changes | Size vs real fix | Unrelated files | Edited tests | Complexity added | vs real fix | New lint issues | Test time vs real fix (solved) |",
-                  "|---|---|---|---|---|---|---|---|---|"]
-        for name, m in s["models"].items():
-            i = m.get("indicators") or {}
-            lines.append(f"| {name} | {i.get('attempts_with_changes', '–')} | {_x(i.get('size_vs_fix'), '×')} | "
-                         f"{_x(i.get('unrelated_files'))} | {_x(i.get('edited_tests'))} | {_x(i.get('complexity_added'))} | "
-                         f"{_x(i.get('complexity_vs_fix'))} | {_x(i.get('new_lint_issues'))} | {_x(i.get('test_time_vs_fix'), '×')} |")
-        lines += ["", INDICATOR_NOTE]
+    lines += metrics_markdown(s)
     models = list(s["models"])
     lines += ["", "## By task", "", "| Task | " + " | ".join(models) + " |",
               "|---|" + "---|" * len(models)]
@@ -299,21 +276,44 @@ def render_markdown(s: dict, summary_text: str, when: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _metric_groups(s: dict) -> list[tuple[str, list[dict]]]:
+    shown = s.get("metrics") or []
+    return [(g, [m for m in shown if m["group"] == g]) for g in metrics.GROUPS
+            if any(m["group"] == g for m in shown)]
+
+
+def metrics_markdown(s: dict) -> list[str]:
+    if not any(m.get("indicators") for m in s["models"].values()):
+        return []
+    lines = ["", "## Quality, maintainability and performance (not scored)"]
+    for group, ms in _metric_groups(s):
+        lines += ["", f"### {group}", "", "| Model | " + " | ".join(m["label"] for m in ms) + " |",
+                  "|---|" + "---|" * len(ms)]
+        for name, mm in s["models"].items():
+            i = mm.get("indicators") or {}
+            lines.append(f"| {name} | " + " | ".join(metrics.fmt(m, i.get(m["key"])) for m in ms) + " |")
+    lines += ["", "What each one means:", ""]
+    lines += [f"- **{m['label']}** ({m['group']}): {m['help']}" for _, ms in _metric_groups(s) for m in ms]
+    lines += ["", INDICATOR_NOTE]
+    return lines
+
+
 def indicator_html(s: dict) -> str:
     if not any(m.get("indicators") for m in s["models"].values()):
         return ""
-    rows = ""
-    for name, m in s["models"].items():
-        i = m.get("indicators") or {}
-        rows += (f"<tr><td>{html.escape(name)}</td><td>{i.get('attempts_with_changes', '–')}</td>"
-                 f"<td>{_x(i.get('size_vs_fix'), '×')}</td><td>{_x(i.get('unrelated_files'))}</td>"
-                 f"<td>{_x(i.get('edited_tests'))}</td><td>{_x(i.get('complexity_added'))}</td>"
-                 f"<td>{_x(i.get('complexity_vs_fix'))}</td><td>{_x(i.get('new_lint_issues'))}</td>"
-                 f"<td>{_x(i.get('test_time_vs_fix'), '×')}</td></tr>")
-    return ("<h2>Quality and performance indicators (not scored)</h2><table><tr><th>Model</th><th>Changes</th>"
-            "<th>Size vs real fix</th><th>Unrelated files</th><th>Edited tests</th><th>Complexity added</th>"
-            "<th>vs real fix</th><th>New lint issues</th><th>Test time vs real fix (solved)</th></tr>"
-            f"{rows}</table><p style=\"color:#666;font-size:13px;max-width:80ch\">{html.escape(INDICATOR_NOTE)}</p>")
+    e = html.escape
+    out = "<h2>Quality, maintainability and performance (not scored)</h2>"
+    for group, ms in _metric_groups(s):
+        head = "".join(f'<th title="{e(m["help"])}">{e(m["label"])}</th>' for m in ms)
+        rows = "".join(
+            f"<tr><td>{e(name)}</td>" + "".join(
+                f"<td>{e(metrics.fmt(m, (mm.get('indicators') or {}).get(m['key'])))}</td>" for m in ms) + "</tr>"
+            for name, mm in s["models"].items())
+        out += f"<h3>{e(group)}</h3><table><tr><th>Model</th>{head}</tr>{rows}</table>"
+    out += "<details><summary>What each one means</summary><ul>" + "".join(
+        f"<li><b>{e(m['label'])}</b> ({e(m['group'])}): {e(m['help'])}</li>"
+        for _, ms in _metric_groups(s) for m in ms) + "</ul></details>"
+    return out + f'<p style="color:#666;font-size:13px;max-width:80ch">{e(INDICATOR_NOTE)}</p>'
 
 
 def render_html(s: dict, summary_text: str, when: str) -> str:
@@ -411,7 +411,7 @@ def write(run: Path, summary_text: str = "", cfg: dict | None = None) -> dict:
     rows = collect(run, cfg)
     if not rows:
         raise ToolError(f"no results yet in {run} (run the orchestrator first)")
-    s = summarize(rows)
+    s = summarize(rows, cfg)
     s["review"] = review(run, cfg)
     out = run / "report"
     out.mkdir(parents=True, exist_ok=True)
@@ -457,7 +457,7 @@ def run_summary(run_folder: str = "") -> dict:
     indicators, which are not scored) and per task (who solved it)."""
     cfg = load_config()
     run = run_dir(cfg, run_folder)
-    s = summarize(collect(run, cfg))
+    s = summarize(collect(run, cfg), cfg)
     s["review"] = review(run, cfg)
     return s
 

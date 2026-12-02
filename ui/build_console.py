@@ -100,6 +100,8 @@ def build_data(cfg: dict, run_dirs: list[Path], all_models: bool = False) -> dic
     """The console's data. all_models: list every model in config.yaml (the live console, where
     models can be picked before they have results), not only those with results."""
     from mcp_servers.indicators import for_attempt
+    from mcp_servers.metrics import as_dicts
+    from mcp_servers.report import indicator_fields
 
     repo_path = Path(cfg.get("repo_path", "../xarray"))
     repo = repo_path.name
@@ -124,13 +126,13 @@ def build_data(cfg: dict, run_dirs: list[Path], all_models: bool = False) -> dic
             for mdir in sorted((tdir / "attempts").glob("*")):
                 c = cell(mdir)
                 if c:
-                    ind = for_attempt(mdir, task_root / tid / "task.json", repo_path) if c["s"] != "unscored" else None
-                    if ind:  # quality and performance indicators (not scored)
-                        c["q"] = {"lines": ind.get("lines_changed"), "size": ind.get("size_vs_fix"),
-                                  "unrel": len(ind["unrelated_files"]) if ind.get("unrelated_files") is not None else None,
-                                  "tests": bool(ind.get("edited_tests")), "cx": ind.get("complexity_added"),
-                                  "cxfix": ind.get("complexity_vs_fix"), "lint": ind.get("new_lint_issues"),
-                                  "time": ind.get("test_time_vs_fix")}
+                    if c["s"] != "unscored":  # metric inputs (not scored): the same row as the report's
+                        ind = for_attempt(mdir, task_root / tid / "task.json", repo_path) or {}
+                        result = _json(mdir / "result.json") or {}
+                        c["q"] = {"solved_strict": c["s"] == "passed", "minutes": c["sec"] / 60,
+                                  "steps": c["steps"], "tokens": c["ti"] + c["to"],
+                                  "existing_broken": len(result.get("existing_tests_broken") or []),
+                                  **indicator_fields(ind)}
                     cells.setdefault(mdir.name, {})[tid] = c
 
     tasks, excluded = [], []
@@ -171,6 +173,7 @@ def build_data(cfg: dict, run_dirs: list[Path], all_models: bool = False) -> dic
                  "cpus": sandbox.get("cpus", ""), "gateway": "LiteLLM proxy" if proxy else "direct to the host",
                  "runs": [str(r) for r in run_dirs]},
         "funnel": funnel, "excluded": excluded, "tasks": tasks, "models": models, "cells": cells,
+        "metrics": as_dicts(cfg),
         "limits": {"steps": int(b.get("max_steps", 50)), "minutes": float(b.get("max_minutes", 60)),
                    "cap": float(b.get("max_cost_usd", 2.0)), "cmd": int(b.get("command_timeout_seconds", 180))},
         "run": run_dirs[-1].name if run_dirs else Path(cfg.get("run_dir", "runs/run-01")).name,

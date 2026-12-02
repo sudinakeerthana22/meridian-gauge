@@ -280,6 +280,26 @@ pre.code .cm{color:var(--code-dim)}
 
 <script>
 const DATA = __DATA__;
+// Quality, maintainability and performance metrics (not scored): the list and the way each is
+// summarised come from mcp_servers/metrics.py, so the console and the report always agree.
+const METRICS = DATA.metrics || [];
+const METRIC_GROUPS = ["Quality","Maintainability","Performance"].filter(g=>METRICS.some(m=>m.group===g));
+function metricValue(mt, rows){
+  const pool = mt.over==="changed"?rows.filter(r=>r.lines_changed):mt.over==="solved"?rows.filter(r=>r.solved_strict):rows;
+  const vals = pool.map(r=>r[mt.field]), nums = vals.filter(v=>typeof v==="number");
+  if(mt.agg==="count") return vals.length&&vals.every(v=>v==null)?null:vals.filter(v=>v).length;
+  if(mt.agg==="per_solved"){const s=rows.filter(r=>r.solved_strict).length; return s&&nums.length?nums.reduce((a,b)=>a+b,0)/s:null;}
+  if(!nums.length) return null;
+  if(mt.agg==="sum") return nums.reduce((a,b)=>a+b,0);
+  if(mt.agg==="median"){const a=[...nums].sort((x,y)=>x-y), k=a.length>>1; return a.length%2?a[k]:(a[k-1]+a[k])/2;}
+  return nums.reduce((a,b)=>a+b,0)/nums.length;
+}
+function metricFmt(mt, v){
+  if(v==null) return null;
+  const d=(mt.agg==="count"||mt.agg==="sum")?0:mt.digits;
+  if(Math.abs(v)<0.5*Math.pow(10,-d)) v=0;  // no "-0.0"
+  return v.toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d})+mt.unit;
+}
 const FUNNEL = DATA.funnel;
 const EXCLUDED = DATA.excluded;
 const MODELS = DATA.models;
@@ -338,12 +358,8 @@ function metrics(m, tasks){
   const sum = f=>g.reduce((a,c)=>a+(c[f]||0),0);
   const cats={}; g.filter(c=>c.s!=="passed").forEach(c=>{const k=c.c||"other"; cats[k]=(cats[k]||0)+1;});
   const stops={}; g.forEach(c=>{stops[c.end]=(stops[c.end]||0)+1;});
-  const ch=g.filter(c=>c.q&&c.q.lines), med=a=>{a=a.filter(v=>v!=null).sort((x,y)=>x-y); if(!a.length) return null; const k=a.length>>1; return a.length%2?a[k]:(a[k-1]+a[k])/2;};
-  const mean=a=>{a=a.filter(v=>v!=null); return a.length?a.reduce((x,y)=>x+y,0)/a.length:null;};
-  const lint=ch.map(c=>c.q.lint).filter(v=>v!=null);
-  const q = g.some(c=>c.q) ? {changes:ch.length, size:med(ch.map(c=>c.q.size)), unrel:ch.filter(c=>c.q.unrel).length,
-    tests:g.filter(c=>c.q&&c.q.tests).length, cx:mean(ch.map(c=>c.q.cx)), cxfix:mean(ch.map(c=>c.q.cxfix)),
-    lint:lint.length?lint.reduce((x,y)=>x+y,0):null, time:med(g.filter(c=>c.s==="passed"&&c.q).map(c=>c.q.time))} : null;
+  const qs=g.filter(c=>c.q).map(c=>c.q);
+  const q = qs.length&&METRICS.length ? Object.fromEntries([["changes",qs.filter(r=>r.lines_changed).length],...METRICS.map(mt=>[mt.key,metricValue(mt,qs)])]) : null;
   return {m, q, n, unscored:cs.length-n, solved, rate:n?solved/n:0, cost:sum("usd"), cpa:n?sum("usd")/n:0,
     cps:solved?sum("usd")/solved:null, sec:n?sum("sec")/n:0, secTotal:sum("sec"), ti:n?sum("ti")/n:0, to:n?sum("to")/n:0, steps:n?sum("steps")/n:0, cats, stops};
 }
@@ -820,16 +836,15 @@ function viewReport(){
         <td class="r num">${(x.sec/60).toFixed(1)}</td><td class="r num">${tok(x.ti)}</td><td class="r num">${tok(x.to)}</td><td class="r num">${x.steps.toFixed(0)}</td>
         <td class="dim" style="font-size:12px">${Object.entries(x.stops).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${stopNames[k]||k} ${v}`).join(" · ")}</td></tr>`).join("")}</tbody></table></div>
       <p class="note" style="margin-top:8px">Token cost is logged tokens × the prices in config.yaml, the same basis for every model. Free models cost $0 in tokens. Quality, maintainability and performance are not scored; the indicators below are signals only.</p></div>
-    ${R.M.some(x=>x.q)?`<div><h3 style="margin-bottom:8px">Quality and performance indicators <span class="dim" style="font-weight:400;font-size:13px">(not scored)</span></h3><div class="tbl-wrap"><table class="sum-tbl">
-      <thead><tr><th>Model</th><th class="r" title="Attempts that changed code">Changes</th><th class="r" title="Median lines changed ÷ the real fix's">Size ×fix</th><th class="r" title="Attempts touching code files the real fix did not">Unrelated</th><th class="r" title="Attempts that edited test files">Test edits</th><th class="r" title="Mean cyclomatic complexity added">Cx added</th><th class="r" title="Complexity added minus the real fix's">Cx vs fix</th><th class="r" title="New ruff findings">New lint</th><th class="r" title="Median test time ÷ the real fix's, solved attempts">Speed ×fix</th></tr></thead>
-      <tbody>${R.M.map(x=>{const q=x.q||{}, f=(v,u="",d=2)=>v==null?'<span class="dim">–</span>':(typeof v==="number"&&!Number.isInteger(v)?v.toFixed(d):v)+u;
-        return `<tr><td><span class="sw" style="display:inline-block;background:var(${MK[x.m].color});margin-right:8px"></span>${esc(x.m)}</td>
-        <td class="r num">${f(q.changes)}</td><td class="r num">${f(q.size,"×")}</td><td class="r num">${f(q.unrel)}</td><td class="r num">${f(q.tests)}</td>
-        <td class="r num">${f(q.cx,"",1)}</td><td class="r num">${f(q.cxfix,"",1)}</td><td class="r num">${f(q.lint)}</td><td class="r num">${f(q.time,"×")}</td></tr>`;}).join("")}</tbody></table></div>
-      <p class="note" style="margin-top:8px">Indicators, not scored: pass/fail on the hidden tests is the only score, and calibrated quality, maintainability and performance scoring is outside the MVP. Size = median lines changed ÷ the real fix's (1.0× = same size). Complexity = cyclomatic complexity added per change, and the difference from the real fix. Unrelated = changes touching code files the real fix did not. Speed ×fix = median test-run time ÷ the real fix's, over solved attempts only (above 1× is slower).</p></div>`:""}
+    ${R.M.some(x=>x.q)?`<div><h3 style="margin-bottom:8px">Quality, maintainability and performance <span class="dim" style="font-weight:400;font-size:13px">(not scored)</span></h3>
+      ${METRIC_GROUPS.map(gr=>{const ms=METRICS.filter(m=>m.group===gr); return `<h4 style="margin:14px 0 6px">${esc(gr)}</h4><div class="tbl-wrap"><table class="sum-tbl">
+      <thead><tr><th>Model</th>${ms.map(m=>`<th class="r" title="${esc(m.help)}">${esc(m.label)}</th>`).join("")}</tr></thead>
+      <tbody>${R.M.map(x=>{const q=x.q||{}; return `<tr><td><span class="sw" style="display:inline-block;background:var(${MK[x.m].color});margin-right:8px"></span>${esc(x.m)}</td>${ms.map(m=>{const v=metricFmt(m,q[m.key]); return `<td class="r num">${v==null?'<span class="dim">–</span>':esc(v)}</td>`;}).join("")}</tr>`;}).join("")}</tbody></table></div>`;}).join("")}
+      <details style="margin-top:8px"><summary class="note">What each one means</summary><ul class="note">${METRICS.map(m=>`<li><b>${esc(m.label)}</b> (${esc(m.group)}): ${esc(m.help)}</li>`).join("")}</ul></details>
+      <p class="note" style="margin-top:8px">Not scored: pass/fail on the hidden tests is the only score. These describe how good, maintainable and fast the changes are, and how efficiently each model worked, compared with the real fix from the repository's history. Hover a column for its meaning.</p></div>`:""}
     <div><h3 style="margin-bottom:8px">Every task</h3><div class="mx"><table><thead><tr><th>Task</th><th>Change</th>${R.ms.map(m=>`<th class="mh"><span class="sw" style="background:var(${MK[m].color})"></span>${esc(MK[m].short)}</th>`).join("")}</tr></thead>
       <tbody>${R.ts.map(t=>`<tr><td class="tid mono">${t}</td><td style="max-width:28ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px" title="${esc(TK[t].title)}">${esc(TK[t].title)}</td>${R.ms.map(m=>{const c=cell(m,t); if(!c) return `<td><div class="c x" data-tip="${esc(m+" · "+t)}|Not run">–</div></td>`; const k=c.s==="passed"?"p":c.s==="unscored"?"u":"f";
-        const tip=`${m} · ${t}|${c.s==="passed"?"Passed":c.s==="unscored"?"Not graded":"Failed: "+(c.c||"")}${c.k?` · hidden tests ${c.k}`:""}${c.sec?` · ${mins(c.sec)}`:""}${MK[m].group!=="self"&&c.usd?` · ${usd(c.usd)}`:""}${c.q&&c.q.lines?` · ${c.q.lines} lines${c.q.size!=null?` (${c.q.size}× the real fix)`:""}${c.q.cx!=null?` · complexity +${c.q.cx}`:""}`:c.q?" · no code change":""}`;
+        const tip=`${m} · ${t}|${c.s==="passed"?"Passed":c.s==="unscored"?"Not graded":"Failed: "+(c.c||"")}${c.k?` · hidden tests ${c.k}`:""}${c.sec?` · ${mins(c.sec)}`:""}${MK[m].group!=="self"&&c.usd?` · ${usd(c.usd)}`:""}${c.q&&c.q.lines_changed?` · ${c.q.lines_changed} lines${c.q.size_vs_fix!=null?` (${c.q.size_vs_fix}× the real fix)`:""}${c.q.complexity_added!=null?` · complexity +${c.q.complexity_added}`:""}`:c.q&&c.q.lines_changed===0?" · no code change":""}`;
         return `<td><div class="c ${k}" data-tip="${esc(tip)}">${k==="p"?"✓":k==="u"?"—":esc(c.k)}</div></td>`;}).join("")}</tr>`).join("")}</tbody></table></div>
       <p class="note" style="margin-top:8px">Failed cells show hidden tests passed / total. Hover a cell for the failure reason.</p></div>
     <div><h3 style="margin-bottom:8px">Why attempts failed</h3><div class="tbl-wrap"><table class="heat">
@@ -852,8 +867,10 @@ function markdown(){
   const L=[`# Model analysis: ${REPO.name}`,``,`${R.ts.length} tasks × ${R.ms.length} models · run \`${S.cfg.run}\` · token spend ${usd(R.spend)}`,``,`## Findings`,...F.map(f=>`- ${f}`),``,
     `## Cost, tokens and time`,`| Model | Solved | Cost / attempt | Cost / solve | Min / attempt | Input tok | Output tok |`,`| --- | ---: | ---: | ---: | ---: | ---: | ---: |`,
     ...R.M.map(x=>`| ${x.m} | ${x.solved}/${x.n} | ${MK[x.m].group==="self"?"$0":usd(x.cpa)} | ${MK[x.m].group==="self"?"$0":usd(x.cps)} | ${(x.sec/60).toFixed(1)} | ${tok(x.ti)} | ${tok(x.to)} |`),``,
-    ...(R.M.some(x=>x.q)?[`## Quality and performance indicators (not scored)`,`| Model | Changes | Size vs real fix | Unrelated files | Edited tests | Complexity added | New lint issues | Test time vs real fix (solved) |`,`| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |`,
-      ...R.M.map(x=>{const q=x.q||{}, f=v=>v==null?"–":(Number.isInteger(v)?v:v.toFixed(2)); return `| ${x.m} | ${f(q.changes)} | ${f(q.size)} | ${f(q.unrel)} | ${f(q.tests)} | ${f(q.cx)} | ${f(q.lint)} | ${f(q.time)} |`;}),``]:[]),
+    ...(R.M.some(x=>x.q)?[`## Quality, maintainability and performance (not scored)`,``,
+      ...METRIC_GROUPS.flatMap(gr=>{const ms=METRICS.filter(m=>m.group===gr); return [`### ${gr}`,`| Model | ${ms.map(m=>m.label).join(" | ")} |`,`| --- |${ms.map(()=>" ---: |").join("")}`,
+        ...R.M.map(x=>`| ${x.m} | ${ms.map(m=>metricFmt(m,(x.q||{})[m.key])??"–").join(" | ")} |`),``];}),
+      ...METRICS.map(m=>`- **${m.label}** (${m.group}): ${m.help}`),``]:[]),
     `## Every task`,`| Task | ${R.ms.join(" | ")} |`,`| --- |${R.ms.map(()=>" :---: |").join("")}`,
     ...R.ts.map(t=>`| ${t} | ${R.ms.map(m=>{const c=cell(m,t); return !c?"not run":c.s==="passed"?"pass":c.s==="unscored"?"—":c.k;}).join(" | ")} |`),``,
     `Token cost is logged tokens × the prices in config.yaml, the same basis for every model.`];
