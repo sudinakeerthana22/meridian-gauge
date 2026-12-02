@@ -12,6 +12,28 @@ open ui/console.html
 
 The reporter also writes it, next to the report: `<run_dir>/report/console.html`.
 
+## Live mode: run the pipeline from the page
+
+`python -m ui.serve` serves the same page with a Start button that runs the real pipeline
+(orchestrator, grading through the xarray_sandbox MCP server, reporter). Cells fill in as attempts
+are graded, and the pipeline's output shows under the matrix.
+
+```bash
+# window 1: the gateway (LiteLLM, MCP servers, scripted model)
+scripts/1_gateway.sh
+# window 2: the console
+export LITELLM_MASTER_KEY='...'            # the same key you typed in window 1
+python -m ui.serve config.yaml             # http://localhost:8765
+```
+
+- Try it first with only the `scripted` model: it costs nothing. A run with a paid model asks for
+  confirmation first, and the budgets you set on the Configuration step apply to every attempt.
+- Each run goes to `runs/<run name>/`, with its own `config.ui.yaml` and the pipeline's output in
+  `ui_run.log`. Using an earlier run name continues it: graded attempts are not run again.
+- Stop works like Ctrl+C: the current attempt ends, every sandbox is removed, and the report step is
+  skipped (`python -m reporter runs/<name>/config.ui.yaml` reports on what finished).
+- The server listens on 127.0.0.1 only and runs one pipeline at a time.
+
 - `console.tpl.html`: the page (one file, no build step); the data replaces `__DATA__`.
 - `build_console.py`: reads `tasks/<repo>/*/task.json`, `task_builder/candidates.jsonl` (titles,
   dates, files), each run folder's `answer_key.json` and `attempts/<model>/{attempt,result}.json`

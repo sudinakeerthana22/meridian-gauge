@@ -1,0 +1,89 @@
+"""The console server: what a request may start, and what it writes. No pipeline is run."""
+import pytest
+import yaml
+
+from ui import serve
+
+
+class FakeProc:
+    pid = 4242
+    returncode = None
+
+    def poll(self):
+        return self.returncode
+
+
+@pytest.fixture
+def runner(tmp_path, monkeypatch):
+    monkeypatch.setattr(serve, "ROOT", tmp_path)
+    monkeypatch.setattr(serve, "build_data", lambda cfg, runs, all_models=False: {
+        "tasks": [{"id": "aaa111"}, {"id": "bbb222"}],
+        "models": [{"key": "scripted"}, {"key": "gpt-oss-20b"}],
+        "cells": {}})
+    started = []
+
+    def popen(cmd, **kw):
+        started.append((cmd, kw))
+        return FakeProc()
+
+    monkeypatch.setattr(serve.subprocess, "Popen", popen)
+    r = serve.Runner({"run_dir": "runs/old", "budgets": {"max_steps": 50}}, tmp_path / "config.yaml")
+    r.started_calls = started
+    return r
+
+
+@pytest.mark.parametrize("req, msg", [
+    ({"run": "../etc", "tasks": ["aaa111"], "models": ["scripted"]}, "run name"),
+    ({"run": "", "tasks": ["aaa111"], "models": ["scripted"]}, "run name"),
+    ({"run": "ok", "tasks": [], "models": ["scripted"]}, "at least one"),
+    ({"run": "ok", "tasks": ["aaa111", "zzz999"], "models": ["scripted"]}, "unknown"),
+    ({"run": "ok", "tasks": ["aaa111"], "models": ["scripted", "rm -rf"]}, "unknown"),
+])
+def test_bad_requests_start_nothing(runner, req, msg):
+    with pytest.raises(ValueError, match=msg):
+        runner.start(req)
+    assert runner.started_calls == []
+
+
+def test_free_run_writes_its_own_config_and_stays_free(runner, tmp_path):
+    out = runner.start({"run": "ui-1", "tasks": ["aaa111"], "models": ["scripted"],
+                        "steps": 20, "minutes": 5, "cap": 0.5})
+    assert out["free"] is True
+    cmd, kw = runner.started_calls[0]
+    cfg_path = tmp_path / "runs" / "ui-1" / "config.ui.yaml"
+    assert cmd[1:4] == ["-m", "pipeline", str(cfg_path)]
+    assert cmd[cmd.index("--tasks") + 1] == "aaa111"
+    assert "--skip-task-builder" in cmd
+    assert cmd[-2:] == ["--agent-model", "scripted"]
+    assert kw["start_new_session"] is True
+    cfg = yaml.safe_load(cfg_path.read_text())
+    assert cfg["run_dir"] == "runs/ui-1"
+    assert cfg["budgets"] == {"max_steps": 20, "max_minutes": 5.0, "max_cost_usd": 0.5}
+    assert runner.cfg["budgets"] == {"max_steps": 50}  # the server's own config is untouched
+
+
+def test_paid_model_uses_the_configured_agent_models(runner):
+    assert runner.start({"run": "ui-2", "tasks": ["aaa111", "bbb222"],
+                         "models": ["scripted", "gpt-oss-20b"]})["free"] is False
+    assert "--agent-model" not in runner.started_calls[0][0]
+
+
+def test_one_run_at_a_time(runner):
+    runner.start({"run": "ui-3", "tasks": ["aaa111"], "models": ["scripted"]})
+    with pytest.raises(ValueError, match="already going"):
+        runner.start({"run": "ui-4", "tasks": ["aaa111"], "models": ["scripted"]})
+
+
+def test_status_reads_the_attempt_in_progress(runner, tmp_path):
+    runner.start({"run": "ui-5", "tasks": ["aaa111"], "models": ["scripted"]})
+    (tmp_path / "runs" / "ui-5" / "ui_run.log").write_text(
+        "xarray-aaa111: building the answer key\nxarray-aaa111 / scripted: running\n")
+    st = runner.status("ui-5")
+    assert st["running"] is True
+    assert st["current"] == {"task": "aaa111", "model": "scripted"}
+    with pytest.raises(ValueError):
+        runner.status("../x")
+
+
+def test_stop_without_a_run(runner):
+    assert runner.stop() == {"stopped": False}

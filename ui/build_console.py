@@ -96,7 +96,9 @@ def model_meta(name: str, cfg: dict, proxy: bool) -> dict:
             "sampling": f"T {m['temperature']}" if m.get("temperature") is not None else "host default"}
 
 
-def build_data(cfg: dict, run_dirs: list[Path]) -> dict:
+def build_data(cfg: dict, run_dirs: list[Path], all_models: bool = False) -> dict:
+    """The console's data. all_models: list every model in config.yaml (the live console, where
+    models can be picked before they have results), not only those with results."""
     from mcp_servers.indicators import for_attempt
 
     repo_path = Path(cfg.get("repo_path", "../xarray"))
@@ -149,8 +151,11 @@ def build_data(cfg: dict, run_dirs: list[Path]) -> dict:
 
     proxy = bool((cfg.get("proxy") or {}).get("base_url"))
     names = list(cfg.get("run_models") or [])
+    if all_models:
+        names += [n for n in (cfg.get("models") or {}) if n not in names]
     names += [n for n in cells if n not in names]
-    names = [n for n in names if n in cells] or names  # only models with results, if any
+    if not all_models:
+        names = [n for n in names if n in cells] or names  # only models with results, if any
     models = [model_meta(n, cfg, proxy) for n in names]
     for i, m in enumerate(models):
         m["color"] = f"--s{i % 8 + 1}"

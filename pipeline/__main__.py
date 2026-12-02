@@ -41,6 +41,9 @@ def main(argv: list[str] | None = None) -> int:
                   "repository's task.md for those.")
     print("\n=== 2/3 Orchestrator: coding agent in the sandbox, graded through MCP ===", flush=True)
     code = orchestrate([a.config, *tasks, *(["--models", *a.models] if a.models else [])])
+    if code == 130:  # stopped (Ctrl+C or Stop in the console): no report step
+        print(f"Report on the attempts that finished with: python -m reporter {a.config}")
+        return code
     print("\n=== 3/3 Reporter: numbers (MCP) + summary -> report ===", flush=True)
     code = report([a.config, *agent]) or code
     return code

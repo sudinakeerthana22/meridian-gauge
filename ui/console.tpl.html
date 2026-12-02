@@ -284,6 +284,8 @@ const FUNNEL = DATA.funnel;
 const EXCLUDED = DATA.excluded;
 const MODELS = DATA.models;
 const REPO = DATA.repo;
+const LIVE = !!DATA.live;   // served by python -m ui.serve: "Start run" runs the pipeline for real
+const stamp = ()=>{const d=new Date(), p=n=>String(n).padStart(2,"0"); return `ui-${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;};
 const MK = Object.fromEntries(MODELS.map(m=>[m.key,m]));
 const TASKS = DATA.tasks;
 const TK = Object.fromEntries(TASKS.map(t=>[t.id,t]));
@@ -298,7 +300,7 @@ const REC = {steps:DATA.limits.steps, minutes:DATA.limits.minutes, cap:DATA.limi
 const S = {
   step:"repo", repo:"xarray", query:"",
   tasks:new Set(ORDER.some(HAS)?ORDER.filter(HAS):ORDER), models:new Set(MODELS.filter(m=>!m.disabled).map(m=>m.key)),
-  cfg:{...REC, run:DATA.run},
+  cfg:{...REC, run:LIVE?stamp():DATA.run},
   run:{state:"idle", t:0, end:0, speed:600, plan:null, last:0, seen:new Set(), log:[], snapshot:null},
 };
 
@@ -367,6 +369,7 @@ function estimate(){
 
 /* ---------- invalidate run on selection change ---------- */
 function selectionChanged(){
+  if(S.run.live && S.run.state==="running") return;   // a real run keeps going; its view stays
   if(S.run.state!=="idle"){ stopLoop(); S.run={...S.run,state:"idle",t:0,plan:null,seen:new Set(),log:[],snapshot:null}; }
 }
 
@@ -384,17 +387,17 @@ function stepDone(id){
 function renderSteps(){
   $("#steps").innerHTML = STEPS.map((s,i)=>`<button class="step ${S.step===s.id?"on":""} ${stepDone(s.id)?"done":""}" data-go="${s.id}" ${S.step===s.id?'aria-current="step"':""}>
     <span class="n">${stepDone(s.id)?ICON.tick:i+1}</span><span><span class="t">${s.t}</span><span class="s">${esc(stepSub(s.id))}</span></span></button>`).join("")
-    + `<div class="steps-note">Every attempt runs in a Docker sandbox with no network. Hidden tests are never shown to the model.</div>`;
+    + `<div class="steps-note">${LIVE?"<b>Live mode.</b> Start run runs the real pipeline. ":"Replay of recorded results. "}Every attempt runs in a Docker sandbox with no network. Hidden tests are never shown to the model.</div>`;
   $("#crumbRun").textContent = S.cfg.run; $("#crumbRepo").textContent = REPO.name;
   const p=$("#statusPill"), st=S.run.state;
   p.className="pill"+(st==="running"?" live":st==="done"?" ok":"");
-  p.lastElementChild.textContent = st==="running"?"Running":st==="paused"?"Paused":st==="done"?"Report ready":"Draft";
+  p.lastElementChild.textContent = st==="running"?(S.run.live?"Running (live)":"Running"):st==="paused"?"Paused":st==="done"?(S.run.stopped?"Stopped · partial report":"Report ready"):(LIVE?"Live · ready":"Replay");
 }
 function renderPlan(){
   const e=estimate(), st=S.run.state;
   const cta = st==="done" ? `<button class="btn primary" data-go="report">Open report</button>`
     : st==="running"||st==="paused" ? `<button class="btn" data-go="run">View progress</button>`
-    : `<button class="btn primary" id="startBtn" ${e.attempts?"":"disabled"}>${ICON.play} Start run</button>`;
+    : `<button class="btn primary" id="startBtn" ${S.tasks.size&&S.models.size?"":"disabled"}>${ICON.play} ${LIVE?"Start real run":"Start run"}</button>`;
   $("#plan").innerHTML = `<section class="panel"><div class="panel-body">
     <div><div class="eyebrow">Run plan</div><div class="mono" style="margin-top:4px;overflow-wrap:anywhere">${esc(S.cfg.run)}</div></div>
     <dl class="kv"><dt>Repository</dt><dd>${esc(REPO.name)}</dd><dt>Tasks</dt><dd>${S.tasks.size}</dd><dt>Models</dt><dd>${S.models.size}</dd>
@@ -405,7 +408,7 @@ function renderPlan(){
         <div style="text-align:right"><div class="eyebrow">Wall time</div><div class="big">${dur(e.time)}</div></div>
       </div>
       ${e.rows.map(r=>`<div class="est-row"><span class="sw" style="background:var(${MK[r.m].color})"></span><span>${esc(r.m)}</span><span class="v">${MK[r.m].group==="self"?"free":usd(r.cost)}</span><span class="v">${dur(r.time)}</span></div>`).join("")}
-      <p class="note">From the recorded attempts on these tasks. Free models cost no tokens.</p>
+      <p class="note">${LIVE?"Estimated from earlier results of these tasks in this folder; new tasks or models show $0 until they run.":"From the recorded attempts on these tasks."} Free models cost no tokens.</p>
     </div>
     ${cta}
   </div></section>`;
@@ -560,7 +563,7 @@ function viewConfig(){
     <div class="code-head"><div class="eyebrow">Equivalent commands</div><button class="btn small" id="copyCmd">${ICON.copy} Copy</button></div>
     <pre class="code" id="cmd">${commands()||'<span class="cm"># Select at least one model</span>'}</pre>
   </div>
-  <div class="panel-foot"><button class="btn" data-go="models">Back</button><button class="btn primary" id="cfgStart">${ICON.play} Start run</button></div>`;
+  <div class="panel-foot"><button class="btn" data-go="models">Back</button><button class="btn primary" id="cfgStart">${ICON.play} ${LIVE?"Start real run":"Start run"}</button></div>`;
 }
 function bindConfig(){
   const set=(id,key,parse)=>{const el=$("#"+id); el.onchange=()=>{const v=parse(el.value); if(!Number.isNaN(v)){S.cfg[key]=v;} render();};};
@@ -570,10 +573,42 @@ function bindConfig(){
   $("#cfgStart").onclick=()=>{go("run"); startRun();};
 }
 
+/* ---------- step: run (live, through python -m ui.serve) ---------- */
+let poller=null;
+async function liveStart(){
+  const ms=selModels(), ts=selTasks();
+  const paid=ms.filter(m=>MK[m].price);
+  if(paid.length && !confirm(`This runs ${ts.length} task(s) on ${paid.join(", ")} for real and spends tokens (cap $${S.cfg.cap.toFixed(2)} per attempt). Continue?`)) return;
+  let res;
+  try{ res=await fetch("/api/run",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({run:S.cfg.run,tasks:ts,models:ms,steps:S.cfg.steps,minutes:S.cfg.minutes,cap:S.cfg.cap})});
+  }catch(e){ toast("The console server is not reachable"); return; }
+  const j=await res.json(); if(!res.ok){ toast(j.error||"Could not start the run"); return; }
+  for(const m of ms) if(DATA.cells[m]) for(const t of ts) delete DATA.cells[m][t];  // fresh view of this run
+  S.run={...S.run,state:"running",live:true,t:0,end:1,plan:{},seen:new Set(),log:[],current:null,srv:[],secs:0,
+    sel:new Set(ms.flatMap(m=>ts.map(t=>m+"|"+t)))};
+  render(); clearInterval(poller); poller=setInterval(livePoll,2000); livePoll();
+}
+async function livePoll(){
+  let st; try{ const r=await fetch("/api/status?run="+encodeURIComponent(S.cfg.run)); st=await r.json(); if(!r.ok) throw new Error(st.error); }
+  catch(e){ return; }
+  DATA.cells=st.data.cells||{}; S.run.current=st.current; S.run.srv=st.log||[]; S.run.secs=st.seconds||0;
+  if(!st.running && S.run.state==="running"){
+    clearInterval(poller); poller=null; S.run.state="done"; S.run.stopped=st.exit===130;
+    render(); toast(st.exit===0?"Run finished. The report is ready.":st.exit===130?"Run stopped. The report shows the attempts that finished; no sandbox is left running.":`The run ended with errors (exit code ${st.exit}). See the pipeline output.`);
+  } else paintRun();
+}
+async function liveStop(){ try{ await fetch("/api/stop",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}); toast("Stopping: the sandbox is cleaned up first"); }catch(e){} }
+function liveStats(){
+  const pairs=[...(S.run.sel||[])].map(k=>k.split("|")), got=pairs.map(([m,t])=>cell(m,t)).filter(Boolean);
+  return {done:got.length,total:pairs.length,passed:got.filter(c=>c.s==="passed").length,spend:got.reduce((a,c)=>a+(c.usd||0),0)};
+}
+
 /* ---------- step: run (replay) ---------- */
 let raf=null;
 function startRun(){
   if(!S.tasks.size||!S.models.size){toast("Select tasks and models first"); return;}
+  if(LIVE){ liveStart(); return; }
   const sc=schedule();
   S.run={...S.run,state:"running",t:0,end:sc.end,plan:sc.plan,seen:new Set(),log:[],last:performance.now()};
   render(); loop();
@@ -608,6 +643,13 @@ function runStats(){
 }
 function cellClass(m,t){
   const st=S.run.state; if(st==="idle") return ["q",""];
+  if(S.run.live){
+    if(!S.run.sel?.has(m+"|"+t)) return ["x","–"];
+    const c=cell(m,t);
+    if(c) return c.s==="passed"?["p","✓ "+c.k]: c.s==="unscored"?["u","not graded"]:["f",c.k];
+    if(S.run.current && S.run.current.task===t && S.run.current.model===m) return ["r","working",60];
+    return [st==="running"?"q":"x", st==="running"?"":"–"];
+  }
   const p=S.run.plan?.[m+"|"+t]; if(!p) return ["x","–"];
   if(S.run.t<p.st) return ["q",""];
   if(S.run.t<p.en) return ["r","", Math.round(100*(S.run.t-p.st)/(p.en-p.st))];
@@ -615,16 +657,17 @@ function cellClass(m,t){
 }
 function viewRun(){
   const st=S.run.state, ms=selModels(), ts=selTasks();
-  const controls = st==="idle" ? `<button class="btn primary" id="runStart">${ICON.play} Start run</button>`
-    : st==="done" ? `<button class="btn" id="runAgain">Replay again</button><button class="btn primary" data-go="report">Open report</button>`
+  const controls = st==="idle" ? `<button class="btn primary" id="runStart">${ICON.play} ${LIVE?"Start real run":"Start run"}</button>`
+    : st==="done" ? `<button class="btn" id="runAgain">${LIVE?"Run again":"Replay again"}</button><button class="btn primary" data-go="report">Open report</button>`
+    : S.run.live ? `<button class="btn" id="runStop">Stop</button>`
     : `<button class="btn" id="runPause">${st==="paused"?"Resume":"Pause"}</button><button class="btn" id="runSkip">Skip to end</button>`;
   return `<div class="panel-head"><div><div class="eyebrow">Step 5</div><h2>Run</h2>
-    <p>Replays the recorded attempts in the order the orchestrator runs them, one at a time, each taking its real duration. Spend counts paid tokens only.</p></div>
-    <div class="seg" role="group" aria-label="Replay speed">${[120,600,3000].map(v=>`<button data-speed="${v}" class="${S.run.speed===v?"on":""}">${v}×</button>`).join("")}</div></div>
+    <p>${LIVE?`Runs the pipeline for real into <span class="mono">runs/${esc(S.cfg.run)}</span>: one attempt at a time, each graded in a fresh sandbox through the xarray_sandbox MCP server. Cells fill in as attempts are graded.`:"Replays the recorded attempts in the order the orchestrator runs them, one at a time, each taking its real duration. Spend counts paid tokens only."}</p></div>
+    ${LIVE?"":`<div class="seg" role="group" aria-label="Replay speed">${[120,600,3000].map(v=>`<button data-speed="${v}" class="${S.run.speed===v?"on":""}">${v}×</button>`).join("")}</div>`}</div>
   <div class="panel-body">
     <div class="runbar">
-      <div><b id="rTime">0s</b><span>run time, of <span id="rEnd">${dur(schedule().end)}</span></span></div>
-      <div><b id="rDone">0</b><span>attempts finished, of ${Object.keys(schedule().plan).length}</span></div>
+      <div><b id="rTime">0s</b><span>${LIVE?"elapsed":`run time, of <span id="rEnd">${dur(schedule().end)}</span>`}</span></div>
+      <div><b id="rDone">0</b><span>attempts finished, of ${LIVE?selTasks().length*selModels().length:Object.keys(schedule().plan).length}</span></div>
       <div><b id="rPass">0</b><span>passed</span></div>
       <div><b id="rSpend">$0</b><span>token spend</span></div>
     </div>
@@ -637,10 +680,24 @@ function viewRun(){
         <tbody>${ts.map(t=>`<tr><td class="tid mono">${t}</td>${ms.map(m=>`<td><div class="c q" data-cell="${esc(m)}|${t}"></div></td>`).join("")}</tr>`).join("")}</tbody></table></div>
       <div class="log"><h3>Finished attempts</h3><ol id="rLog"><li class="dim" style="display:block">Nothing yet. Start the run to see attempts finish here.</li></ol></div>
     </div>
+    ${LIVE?`<div><div class="code-head"><div class="eyebrow">Pipeline output</div></div><pre class="code" id="rSrv" style="max-height:260px">${S.run.srv?.length?esc(S.run.srv.slice(-20).join("\n")):'<span class="cm"># the pipeline\'s output appears here</span>'}</pre></div>`:""}
   </div>`;
 }
 function paintRun(){
   if(S.step!=="run") { renderSteps(); return; }
+  if(S.run.live){
+    const r=liveStats(), set=(id,v)=>{const el=$("#"+id); if(el) el.textContent=v;};
+    set("rTime",dur(S.run.secs||0)); set("rDone",r.done); set("rPass",r.passed); set("rSpend",usd(r.spend));
+    const bar=$("#rBar"); if(bar) bar.style.width=(r.total?100*r.done/r.total:0)+"%";
+    document.querySelectorAll("[data-cell]").forEach(el=>{ const [m,t]=el.dataset.cell.split("|"), [k,txt,p]=cellClass(m,t);
+      if(el.className!=="c "+k) el.className="c "+k; if(el.textContent!==txt) el.textContent=txt; if(p!=null) el.style.setProperty("--p",p+"%"); });
+    const fin=[...(S.run.sel||[])].map(k=>k.split("|")).filter(([m,t])=>cell(m,t)).map(([m,t])=>({m,t,c:cell(m,t)}));
+    const log=$("#rLog"); if(log && fin.length) log.innerHTML=fin.reverse().map(x=>{const c=x.c, k=c.s==="passed"?"p":c.s==="unscored"?"u":"f";
+      const what=c.s==="passed"?`passed · ${c.k} hidden tests`:c.s==="unscored"?"not graded":`failed · ${c.k} · ${c.c||""}`;
+      return `<li><span class="ic ${k}">${k==="p"?"✓":k==="f"?"✗":"–"}</span><span><b>${esc(x.m)}</b> <span class="mono">${x.t}</span><br><span class="dim">${esc(what)}${c.sec?` · ${mins(c.sec)}`:""}${c.usd?` · ${usd(c.usd)}`:""}</span></span></li>`;}).join("");
+    const srv=$("#rSrv"); if(srv && S.run.srv?.length) { srv.textContent=S.run.srv.slice(-20).join("\n"); srv.scrollTop=srv.scrollHeight; }
+    renderSteps(); return;
+  }
   const r=runStats(), end=S.run.end||schedule().end;
   const set=(id,v)=>{const el=$("#"+id); if(el) el.textContent=v;};
   set("rTime",dur(S.run.t)); set("rDone",r.done); set("rPass",r.passed); set("rSpend",usd(r.spend));
@@ -663,6 +720,7 @@ function bindRun(){
   document.querySelectorAll("[data-speed]").forEach(b=>b.onclick=()=>{S.run.speed=+b.dataset.speed; document.querySelectorAll("[data-speed]").forEach(x=>x.classList.toggle("on",x===b));});
   const on=(id,f)=>{const el=$("#"+id); if(el) el.onclick=f;};
   on("runStart",startRun); on("runAgain",startRun);
+  on("runStop",liveStop);
   on("runPause",()=>{ if(S.run.state==="running"){S.run.state="paused"; stopLoop();} else {S.run.state="running"; S.run.last=performance.now(); loop();} render(); });
   on("runSkip",()=>finishRun());
   paintRun();
@@ -732,7 +790,7 @@ function viewReport(){
   if(S.run.state!=="done") return `<div class="panel-head"><div><div class="eyebrow">Step 6</div><h2>Report</h2></div></div>
     <div class="panel-body"><div class="empty"><h3>The report is written when the run finishes</h3>
     <p>It compares solve rate, token cost, time and tokens for the selected models, then lists every task's result and why attempts failed.</p>
-    <div class="toolbar" style="justify-content:center">${S.run.state==="idle"?`<button class="btn primary" id="repRun">${ICON.play} Start run</button>`:`<button class="btn" data-go="run">View progress</button>`}<button class="btn" id="repNow">Use recorded results now</button></div></div></div>`;
+    <div class="toolbar" style="justify-content:center">${S.run.state==="idle"?`<button class="btn primary" id="repRun">${ICON.play} Start run</button>`:`<button class="btn" data-go="run">View progress</button>`}<button class="btn" id="repNow">${LIVE?"Report on results so far":"Use recorded results now"}</button></div></div></div>`;
   const R=reportData(), F=findings(R);
   const cats=[...new Set(R.M.flatMap(x=>Object.keys(x.cats)))].sort((a,b)=>R.M.reduce((s,x)=>s+(x.cats[b]||0),0)-R.M.reduce((s,x)=>s+(x.cats[a]||0),0));
   const maxCat=Math.max(1,...R.M.flatMap(x=>Object.values(x.cats)));
@@ -776,7 +834,7 @@ function viewReport(){
       <p class="note" style="margin-top:8px">Failed cells show hidden tests passed / total. Hover a cell for the failure reason.</p></div>
     <div><h3 style="margin-bottom:8px">Why attempts failed</h3><div class="tbl-wrap"><table class="heat">
       <thead><tr><th>Reason</th>${R.ms.map(m=>`<th class="r">${esc(MK[m].short)}</th>`).join("")}</tr></thead>
-      <tbody>${cats.map(c=>`<tr><td>${esc(c)}</td>${R.M.map(x=>{const v=x.cats[c]||0; return `<td class="h" style="background:color-mix(in srgb, var(--bad) ${v?Math.round(8+40*v/maxCat):0}%, transparent)">${v||'<span class="dim">·</span>'}</td>`;}).join("")}</tr>`).join("")}</tbody></table></div>
+      <tbody>${cats.length?"":`<tr><td colspan="${R.ms.length+1}" class="dim">No failed attempts.</td></tr>`}${cats.map(c=>`<tr><td>${esc(c)}</td>${R.M.map(x=>{const v=x.cats[c]||0; return `<td class="h" style="background:color-mix(in srgb, var(--bad) ${v?Math.round(8+40*v/maxCat):0}%, transparent)">${v||'<span class="dim">·</span>'}</td>`;}).join("")}</tr>`).join("")}</tbody></table></div>
       <p class="note" style="margin-top:8px">From grading: "made no code changes" = an empty change; "broke the code" = test files failed to load; "broke existing behaviour" = a test that passed before now fails; "only an error message's wording differed" = right fix, but a test checks the exact error text.</p></div>
   </div>`;
 }
