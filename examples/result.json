@@ -5,5 +5,12 @@
   "existing_tests_broken": [],
   "runtime_errors": [],
   "solved_strict": true,
-  "solved_wording_ignored": true
+  "solved_wording_ignored": true,
+  "hidden_passed": ["xarray/tests/test_variable.py::test_explicitly_indexed_array_preserved"],
+  "existing_tests": {"checked": 512, "broken": 0},
+  "failure_messages": {},
+  "tests_seen": 513,
+  "timed_out": false,
+  "exit_code": 0,
+  "grading_seconds": 61.4
 }

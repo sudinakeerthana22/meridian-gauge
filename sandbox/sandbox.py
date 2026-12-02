@@ -333,9 +333,11 @@ def grade(attempt: Attempt, answer_key: dict, model: str, out_dir: Path) -> dict
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "patch.diff").write_text(save_patch(attempt))
     install_hidden_tests(attempt)
+    t0 = time.monotonic()
     rep = run_tests(attempt, out_dir / "grade.log")
     result = report.grade(rep, answer_key["hidden_tests"], answer_key.get("keep_passing", []),
                           task_id=attempt.task.full_id, model=model)
+    result["grading_seconds"] = round(time.monotonic() - t0, 1)
     (out_dir / "result.json").write_text(json.dumps(result, indent=1) + "\n")
     return result
 

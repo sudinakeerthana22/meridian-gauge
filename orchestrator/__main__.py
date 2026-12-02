@@ -53,6 +53,30 @@ def attempt_json(task_id: str, host: str, result) -> dict:
             "tokens_out": fields["tokens_out"], "cost_usd": fields["cost_usd"], "gpu_hours": 0.0}
 
 
+def write_details(out: Path, task, model: str, client, gateway, limits, result,
+                  task_source: str) -> None:
+    """details.json, calls.jsonl and tools.jsonl: everything about the attempt beyond the shared
+    attempt.json, so reports added later can use it without running the attempt again."""
+    from dataclasses import asdict
+    spec = dict((gateway.config.get("models") or {}).get(model) or {})
+    spec.pop("api_key_env", None)
+    details = {
+        "task_id": task.full_id, "commit": task.commit, "parent": task.parent,
+        "model": model, "model_config": spec,           # api id, host url, prices, temperature
+        "host": client.host, "model_served": result.model_served,
+        "price_in_per_m": spec.get("price_in_per_m"), "price_out_per_m": spec.get("price_out_per_m"),
+        "limits": asdict(limits), "task_source": task_source,
+        **result.details(),
+    }
+    (out / "details.json").write_text(json.dumps(details, indent=1) + "\n")
+    with open(out / "calls.jsonl", "w", encoding="utf-8") as fh:
+        for c in result.calls:
+            fh.write(json.dumps(c) + "\n")
+    with open(out / "tools.jsonl", "w", encoding="utf-8") as fh:
+        for u in result.tool_uses:
+            fh.write(json.dumps(u) + "\n")
+
+
 def task_text(task, tdir: Path) -> tuple[str, str]:
     """The task builder's task.md if it wrote one, else the repository's."""
     built = tdir / "task.md"
@@ -61,7 +85,7 @@ def task_text(task, tdir: Path) -> tuple[str, str]:
 
 
 def run_one(task, model: str, gateway, settings, key: dict, out: Path, limits, task_md: str,
-            grader, log=print) -> dict:
+            grader, log=print, task_source: str = "") -> dict:
     """One model on one task: fresh sandbox, agent, change saved, sandbox removed (even on
     Ctrl+C), then `grader` grades the saved change in a fresh sandbox."""
     from coding_agent.loop import run_attempt
@@ -72,6 +96,8 @@ def run_one(task, model: str, gateway, settings, key: dict, out: Path, limits, t
     out.mkdir(parents=True, exist_ok=True)
     client = gateway.get_client(
         model, on_retry=lambda e, wait: log(f"    {type(e).__name__}; waiting {wait:.0f}s"))
+    client.attempt = f"{task.full_id} / {model}"
+    (out / "task.md").write_text(task_md, encoding="utf-8")  # the exact text the model was given
     attempt = start(task, settings, model)
     try:
         with open(out / "transcript.jsonl", "w", encoding="utf-8") as fh:
@@ -81,6 +107,7 @@ def run_one(task, model: str, gateway, settings, key: dict, out: Path, limits, t
             result = run_attempt(task_md, DockerSandbox(attempt.name), client, limits, on_message=save)
         (out / "attempt.json").write_text(
             json.dumps(attempt_json(task.full_id, client.host, result), indent=2) + "\n")
+        write_details(out, task, model, client, gateway, limits, result, task_source)
         log(f"    agent: {result.ended} after {result.steps} steps, {result.minutes:.1f} min, "
             f"${result.cost_usd:.4f}" + (f" ({result.error})" if result.error else ""))
         (out / "patch.diff").write_text(save_patch(attempt))
@@ -155,6 +182,8 @@ def main(argv: list[str] | None = None) -> int:
     except GatewayError as e:
         p.error(str(e))
     print(f"{len(folders)} task(s) x {len(models)} model(s) -> {run_dir}; grading {grader.how}")
+    from orchestrator.manifest import start_session, end_session
+    session = start_session(run_dir, cfg, a.config, folders, models, settings, grader.how)
 
     summary_path = run_dir / "summary.json"
     summary: dict = json.loads(summary_path.read_text()) if summary_path.exists() else {}
@@ -188,7 +217,8 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     print(f"{label}: running")
                     try:
-                        r = run_one(task, model, gateway, settings, key, out, limits, task_md, grader)
+                        r = run_one(task, model, gateway, settings, key, out, limits, task_md, grader,
+                                    task_source=task_source)
                     except (GatewayError, RuntimeError, OSError) as e:
                         failures += 1
                         print(f"    FAILED: {e}")
@@ -205,6 +235,7 @@ def main(argv: list[str] | None = None) -> int:
                 summary_path.write_text(json.dumps(summary, indent=1) + "\n")
     except KeyboardInterrupt:
         print("\nStopped. The current sandbox was removed; run the same command again to continue.")
+        end_session(run_dir, session, "stopped", summary)
         return 130
 
     done = [v for v in summary.values() if "solved_strict" in v]
@@ -212,6 +243,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nFinished in {(time.monotonic() - t0) / 60:.1f} min: {sum(v['solved_strict'] for v in done)}"
           f"/{len(done)} solved, ${cost:.4f} spent, {failures} failed this time. See {summary_path}")
     left = running_containers()
+    end_session(run_dir, session, "finished", summary, failures=failures)
     if left:
         print(f"WARNING: containers still running: {' '.join(left)} (python -m sandbox cleanup)")
     return 0 if not failures and not left else 1

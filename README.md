@@ -63,17 +63,24 @@ in the formats shown in `examples/`. Change those formats only by team agreement
 
 ```text
 runs/<run-id>/
-  config.yaml
+  config.yaml, manifest.json       orchestrator (manifest: code version, tasks, models, prices, environment)
+  gateway_calls.jsonl              gateway (every model call and MCP tool call)
   candidates.jsonl                 task builder
   tasks/<task-id>/
     task.md, task.meta.json        task builder
     answer_key.json                sandbox (answer-key mode)
     attempts/<model>/
       patch.diff, transcript.jsonl coding agent
-      attempt.json                 orchestrator
-      result.json                  sandbox (grade mode)
-  report/                          reporter
+      attempt.json, details.json   orchestrator (details: timing, cached/reasoning tokens, tool use)
+      calls.jsonl, tools.jsonl     orchestrator (one line per model call / tool run)
+      task.md                      the exact task text the model saw
+      result.json, grade.log       sandbox (grade mode)
+      indicators.json              reporter (not scored)
+  report/                          reporter (attempts.jsonl and attempts_full.csv hold everything)
 ```
+
+Everything a report could need is stored; see [docs/RUN_DATA.md](docs/RUN_DATA.md) for every
+file and field. `runs/` is not in git, so back up the folders of runs you report on.
 
 ## Team rules
 

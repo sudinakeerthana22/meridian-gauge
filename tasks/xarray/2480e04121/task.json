@@ -1,0 +1,13 @@
+{
+ "task_id": "2480e04121",
+ "commit": "2480e0412125890565bb1de74761ddf7ee11956a",
+ "parent": "b369e48c535eae5f0a0fc21b8e64669f7ab97b64",
+ "test_files": [
+  "xarray/tests/test_weighted.py"
+ ],
+ "hidden_tests": [
+  "xarray/tests/test_weighted.py::test_weighted_complex_variance[std-1.224744871391589]",
+  "xarray/tests/test_weighted.py::test_weighted_complex_variance[sum_of_squares-6.0]",
+  "xarray/tests/test_weighted.py::test_weighted_complex_variance[var-1.5]"
+ ]
+}

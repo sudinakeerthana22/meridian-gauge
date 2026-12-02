@@ -1,0 +1,17 @@
+{
+ "task_id": "bdefbed7b6",
+ "commit": "bdefbed7b655f9a6a7133b469d5f3b43eeab1c4b",
+ "parent": "1b7f57f4ce5ee08cc9ea0eb6e84768791ede59d9",
+ "test_files": [
+  "xarray/tests/test_dataarray.py",
+  "xarray/tests/test_dataset.py"
+ ],
+ "hidden_tests": [
+  "xarray/tests/test_dataarray.py::test_isin[dask-repeating_ints]",
+  "xarray/tests/test_dataarray.py::test_isin[numpy-repeating_ints]",
+  "xarray/tests/test_dataset.py::test_isin[dask-frozenset]",
+  "xarray/tests/test_dataset.py::test_isin[dask-set]",
+  "xarray/tests/test_dataset.py::test_isin[numpy-frozenset]",
+  "xarray/tests/test_dataset.py::test_isin[numpy-set]"
+ ]
+}

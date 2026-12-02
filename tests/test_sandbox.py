@@ -99,7 +99,7 @@ def test_answer_key_rejects_timeouts():
 def test_result_has_the_shared_format():
     example = json.loads((ROOT / "examples" / "result.json").read_text())
     res = report.grade(rep(t__h="PASSED"), ["t::h"], [], "xarray-x", "m")
-    assert set(res) == set(example)
+    assert set(res) | {"grading_seconds"} == set(example)  # grading_seconds is added by sandbox.grade
     assert set(res["hidden_tests"]) == set(example["hidden_tests"])
 
 

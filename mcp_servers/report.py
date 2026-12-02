@@ -250,6 +250,55 @@ th{{background:#f4f4f6}} .solved{{background:#e3f4e6}} .not-solved{{background:#
 """
 
 
+def full_records(run: Path) -> list[dict]:
+    """Everything stored about each attempt, merged into one record: attempt.json, details.json,
+    result.json and indicators.json (each under its own key), plus the per-call and per-tool
+    files. Written to report/attempts.jsonl so new reports can start from one file."""
+    def load(path: Path):
+        try:
+            return json.loads(path.read_text())
+        except (OSError, ValueError):
+            return None
+
+    def lines(path: Path) -> list[dict]:
+        try:
+            return [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
+        except (OSError, ValueError):
+            return []
+
+    out = []
+    for result_path in sorted(run.glob("tasks/*/attempts/*/result.json")):
+        folder = result_path.parent
+        out.append({
+            "task_id": folder.parent.parent.name, "model": folder.name, "folder": str(folder),
+            "attempt": load(folder / "attempt.json"), "details": load(folder / "details.json"),
+            "result": load(result_path), "indicators": load(folder / "indicators.json"),
+            "calls": lines(folder / "calls.jsonl"), "tools": lines(folder / "tools.jsonl"),
+            "patch_lines": sum(1 for x in (folder / "patch.diff").read_text(errors="replace").splitlines()
+                               if x[:1] in "+-" and x[:3] not in ("+++", "---"))
+                           if (folder / "patch.diff").exists() else None,
+        })
+    return out
+
+
+def flat_row(rec: dict) -> dict:
+    """One flat row per attempt for spreadsheets: every scalar field, prefixed by its file."""
+    row = {"task_id": rec["task_id"], "model": rec["model"], "patch_lines": rec["patch_lines"]}
+    for part in ("attempt", "details", "result", "indicators"):
+        for k, v in (rec.get(part) or {}).items():
+            if isinstance(v, dict):
+                for k2, v2 in v.items():
+                    if not isinstance(v2, (dict, list)):
+                        row[f"{part}.{k}.{k2}"] = v2
+            elif isinstance(v, list):
+                row[f"{part}.{k}.count"] = len(v)
+            else:
+                row[f"{part}.{k}"] = v
+    row["calls.count"] = len(rec["calls"])
+    row["tools.count"] = len(rec["tools"])
+    return row
+
+
 def write(run: Path, summary_text: str = "", cfg: dict | None = None) -> dict:
     rows = collect(run, cfg)
     if not rows:
@@ -265,8 +314,19 @@ def write(run: Path, summary_text: str = "", cfg: dict | None = None) -> dict:
         w.writeheader()
         w.writerows(rows)
     (out / "summary.json").write_text(json.dumps(s, indent=1) + "\n")
+    records = full_records(run)
+    with open(out / "attempts.jsonl", "w", encoding="utf-8") as fh:
+        for rec in records:
+            fh.write(json.dumps(rec) + "\n")
+    flat = [flat_row(r) for r in records]
+    fields = list(dict.fromkeys(k for r in flat for k in r))
+    with open(out / "attempts_full.csv", "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=fields)
+        w.writeheader()
+        w.writerows(flat)
     files = {"report_md": str(out / "report.md"), "report_html": str(out / "report.html"),
-             "results_csv": str(out / "results.csv"), "attempts": len(rows)}
+             "results_csv": str(out / "results.csv"), "attempts_jsonl": str(out / "attempts.jsonl"),
+             "attempts_full_csv": str(out / "attempts_full.csv"), "attempts": len(rows)}
     if cfg is not None:  # the interactive console (ui/), from the same run folder
         from ui.build_console import build
         files["console_html"] = build(cfg, [run], out / "console.html")["console_html"]

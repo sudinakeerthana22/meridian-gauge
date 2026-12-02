@@ -6,6 +6,7 @@ comparison fair, so change them only by team agreement.
 from __future__ import annotations
 
 import time
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -56,6 +57,35 @@ class AttemptResult:
     summary: str = ""
     error: str = ""
     waited_minutes: float = 0.0  # time spent waiting out rate limits (included in `minutes`)
+    # For reporting (details.json / calls.jsonl); attempt.json keeps the shared format above.
+    started_at: str = ""
+    finished_at: str = ""
+    tokens_cached: int = 0
+    tokens_reasoning: int = 0
+    calls: list[dict] = field(default_factory=list)       # one entry per model call
+    tool_uses: list[dict] = field(default_factory=list)   # one entry per tool run
+
+    def details(self) -> dict:
+        """Everything about the attempt beyond attempt.json, for reports added later."""
+        by_tool: dict[str, int] = {}
+        for u in self.tool_uses:
+            by_tool[u["tool"]] = by_tool.get(u["tool"], 0) + 1
+        return {
+            "started_at": self.started_at, "finished_at": self.finished_at,
+            "ended": self.ended, "error": self.error, "finish_summary": self.summary,
+            "steps": self.steps, "minutes": round(self.minutes, 3),
+            "waited_minutes": round(self.waited_minutes, 3),
+            "model_seconds": round(sum(c.get("seconds", 0) for c in self.calls), 3),
+            "tool_seconds": round(sum(u.get("seconds", 0) for u in self.tool_uses), 3),
+            "tokens_in": self.tokens_in, "tokens_out": self.tokens_out,
+            "tokens_cached": self.tokens_cached, "tokens_reasoning": self.tokens_reasoning,
+            "cost_usd": round(self.cost_usd, 6),
+            "tool_counts": by_tool,
+            "tool_errors": sum(1 for u in self.tool_uses if u.get("error")),
+            "test_runs": sum(1 for u in self.tool_uses if u.get("runs_tests")),
+            "nudges": sum(1 for m in self.messages if m.get("role") == "user") - 1,
+            "finish_reasons": sorted({c["finish_reason"] for c in self.calls if c.get("finish_reason")}),
+        }
 
     def attempt_fields(self) -> dict:
         """The agent's share of attempt.json (the orchestrator adds task_id, host, gpu_hours)."""
@@ -79,9 +109,12 @@ def run_attempt(task_md: str, sandbox: Sandbox, client: ModelClient, limits: Lim
     limits = limits or Limits()
     messages: list[dict] = []
     start = clock()
-    steps = tokens_in = tokens_out = 0
+    steps = tokens_in = tokens_out = cached = reasoning = 0
     cost = 0.0
     served = ""
+    started_at = _now()
+    calls: list[dict] = []
+    tool_uses: list[dict] = []
 
     def add(message: dict) -> None:
         messages.append(message)
@@ -101,7 +134,9 @@ def run_attempt(task_md: str, sandbox: Sandbox, client: ModelClient, limits: Lim
                              tokens_in=tokens_in, tokens_out=tokens_out, cost_usd=cost,
                              model_requested=client.model_name, model_served=served,
                              messages=messages, summary=summary, error=error,
-                             waited_minutes=waited() / 60)
+                             waited_minutes=waited() / 60, started_at=started_at,
+                             finished_at=_now(), tokens_cached=cached, tokens_reasoning=reasoning,
+                             calls=calls, tool_uses=tool_uses)
 
     add({"role": "system", "content": SYSTEM_PROMPT})
     add({"role": "user", "content": task_md})
@@ -118,13 +153,30 @@ def run_attempt(task_md: str, sandbox: Sandbox, client: ModelClient, limits: Lim
         try:
             reply = client.chat(messages, TOOL_SPECS)
         except Exception as e:  # the model or host failed; record it and stop
+            calls.append({"step": steps + 1, "time": _now(), "ok": False,
+                          "error": f"{type(e).__name__}: {e}"[:500]})
             return done("error", error=f"{type(e).__name__}: {e}")
 
         steps += 1
         tokens_in += reply.tokens_in
         tokens_out += reply.tokens_out
         cost += reply.cost_usd
+        cached += int(getattr(reply, "tokens_cached", 0) or 0)
+        reasoning += int(getattr(reply, "tokens_reasoning", 0) or 0)
         served = reply.model_served or served
+        calls.append({
+            "step": steps, "time": _now(), "ok": True,
+            "tokens_in": reply.tokens_in, "tokens_out": reply.tokens_out,
+            "tokens_cached": int(getattr(reply, "tokens_cached", 0) or 0),
+            "tokens_reasoning": int(getattr(reply, "tokens_reasoning", 0) or 0),
+            "cost_usd": round(reply.cost_usd, 6),
+            "seconds": round(float(getattr(reply, "seconds", 0) or 0), 3),
+            "waited_seconds": round(float(getattr(reply, "waited_seconds", 0) or 0), 3),
+            "finish_reason": getattr(reply, "finish_reason", "") or "",
+            "model_served": reply.model_served,
+            "tools": [c.name for c in reply.tool_calls],
+            "text_chars": len(reply.message.get("content") or ""),
+        })
         add(reply.message)
 
         if not reply.tool_calls:
@@ -137,6 +189,37 @@ def run_attempt(task_md: str, sandbox: Sandbox, client: ModelClient, limits: Lim
                 return done("finished", summary=finish_summary(call.arguments))
             if out_of_time():
                 return done("time_limit")
+            t_tool = time.monotonic()  # not `clock`: tests drive that one step by step
             output = run_tool(sandbox, call.name, call.arguments, limits.command_timeout_seconds)
+            tool_uses.append(_tool_use(steps, call.name, call.arguments, output, time.monotonic() - t_tool))
             add({"role": "tool", "tool_call_id": call.id,
                  "content": truncate(output, limits.max_tool_output_chars)})
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _tool_use(step: int, name: str, arguments: str, output: str, seconds: float) -> dict:
+    """A short record of one tool run (the full text is in the transcript)."""
+    import json
+    try:
+        args = json.loads(arguments or "{}")
+    except ValueError:
+        args = {}
+    command = str(args.get("command", "")) if isinstance(args, dict) else ""
+    path = str(args.get("path", "")) if isinstance(args, dict) else ""
+    import re
+    text = output or ""
+    m = re.match(r"exit code (-?\d+)", text)
+    exit_code = int(m.group(1)) if m else None
+    timed_out = text.startswith("Command stopped after")
+    return {
+        "step": step, "tool": name, "seconds": round(seconds, 3),
+        "path": path[:300], "command": command[:300],
+        "exit_code": exit_code, "timed_out": timed_out,
+        "runs_tests": "pytest" in command,
+        "output_chars": len(text),
+        # a tool error (bad arguments, file not found, ...), a failed command or a timeout
+        "error": text.startswith("Error") or timed_out or bool(exit_code),
+    }
