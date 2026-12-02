@@ -87,3 +87,16 @@ def test_status_reads_the_attempt_in_progress(runner, tmp_path):
 
 def test_stop_without_a_run(runner):
     assert runner.stop() == {"stopped": False}
+
+
+def test_cost_estimate_uses_earlier_paid_attempts(tmp_path, monkeypatch):
+    import json
+    from ui import build_console
+    monkeypatch.setattr(build_console, "ROOT", tmp_path)
+    cfg = {"models": {"paid": {"price_in_per_m": 1, "price_out_per_m": 2}, "scripted": {}}}
+    assert build_console.token_guess(cfg) == {**build_console.FALLBACK_TOKENS, "attempts": 0}
+    for i, (model, tin) in enumerate([("paid", 100), ("paid", 300), ("scripted", 9999)]):
+        a = tmp_path / "runs" / f"r{i}" / "tasks" / "x" / "attempts" / model
+        a.mkdir(parents=True)
+        (a / "attempt.json").write_text(json.dumps({"tokens_in": tin, "tokens_out": 10}))
+    assert build_console.token_guess(cfg) == {"in": 200, "out": 10, "attempts": 2}

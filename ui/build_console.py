@@ -96,6 +96,26 @@ def model_meta(name: str, cfg: dict, proxy: bool) -> dict:
             "sampling": f"T {m['temperature']}" if m.get("temperature") is not None else "host default"}
 
 
+FALLBACK_TOKENS = {"in": 700_000, "out": 15_000}  # a typical gpt-oss-20b attempt in the first real run
+
+
+def token_guess(cfg: dict) -> dict:
+    """Average tokens per paid attempt over every run folder, to estimate the cost of models and
+    tasks that have no result yet. Falls back to a typical attempt when there is none."""
+    paid = {n for n, m in (cfg.get("models") or {}).items()
+            if float(m.get("price_in_per_m", 0) or 0) or float(m.get("price_out_per_m", 0) or 0)}
+    tin = tout = n = 0
+    for path in (ROOT / "runs").glob("*/tasks/*/attempts/*/attempt.json"):
+        if path.parent.name not in paid:
+            continue
+        a = _json(path) or {}
+        if a.get("tokens_in"):
+            tin += int(a["tokens_in"]); tout += int(a.get("tokens_out") or 0); n += 1
+    if not n:
+        return {**FALLBACK_TOKENS, "attempts": 0}
+    return {"in": tin // n, "out": tout // n, "attempts": n}
+
+
 def build_data(cfg: dict, run_dirs: list[Path], all_models: bool = False) -> dict:
     """The console's data. all_models: list every model in config.yaml (the live console, where
     models can be picked before they have results), not only those with results."""
@@ -171,6 +191,8 @@ def build_data(cfg: dict, run_dirs: list[Path], all_models: bool = False) -> dic
                  "cpus": sandbox.get("cpus", ""), "gateway": "LiteLLM proxy" if proxy else "direct to the host",
                  "runs": [str(r) for r in run_dirs]},
         "funnel": funnel, "excluded": excluded, "tasks": tasks, "models": models, "cells": cells,
+        "runModels": [m for m in (cfg.get("run_models") or []) if m in (cfg.get("models") or {})],
+        "tokenGuess": token_guess(cfg),
         "limits": {"steps": int(b.get("max_steps", 50)), "minutes": float(b.get("max_minutes", 60)),
                    "cap": float(b.get("max_cost_usd", 2.0)), "cmd": int(b.get("command_timeout_seconds", 180))},
         "run": run_dirs[-1].name if run_dirs else Path(cfg.get("run_dir", "runs/run-01")).name,

@@ -397,9 +397,10 @@ def example_config():
     return yaml.safe_load((Path(__file__).parent.parent / "config.example.yaml").read_text())
 
 
-def test_the_example_config_runs_all_four_models_on_deepinfra_through_litellm():
+def test_the_example_config_runs_the_four_chosen_models_on_deepinfra_through_litellm():
     cfg = example_config()
-    assert cfg["run_models"] == ["gpt-oss-20b", "gpt-oss-120b", "gemma-4-31b", "qwen3.8-27b"]
+    assert cfg["run_models"] == ["gpt-oss-120b", "gemma-4-31b", "qwen3.8-27b", "qwen3.8-2.4t"]
+    assert cfg["task_builder"]["model"] in cfg["models"] and cfg["reporter"]["model"] in cfg["models"]
     for name in cfg["run_models"]:
         m = cfg["models"][name]
         assert m["base_url"] == "https://api.deepinfra.com/v1/openai"
@@ -412,10 +413,11 @@ def test_the_litellm_config_sends_each_model_to_deepinfra_under_its_deepinfra_id
     cfg = example_config()
     out = make_litellm_config(cfg)
     by_name = {m["model_name"]: m["litellm_params"] for m in out["model_list"]
-               if m["model_name"] in cfg["run_models"]}
+               if m["model_name"] in cfg["run_models"] + ["gpt-oss-20b"]}
     assert by_name["gemma-4-31b"]["model"] == "openai/google/gemma-4-31B-it"
     assert by_name["qwen3.8-27b"]["model"] == "openai/Qwen/Qwen3.8-27B"
-    assert by_name["gpt-oss-20b"]["model"] == "openai/openai/gpt-oss-20b"
+    assert by_name["gpt-oss-20b"]["model"] == "openai/openai/gpt-oss-20b"   # task builder, reporter
+    assert by_name["qwen3.8-2.4t"]["model"] == "openai/Qwen/Qwen3.8-2.4T-A95B"
     assert all(p["api_base"] == "https://api.deepinfra.com/v1/openai" for p in by_name.values())
     assert all(p["api_key"] == "os.environ/DEEPINFRA_API_KEY" for p in by_name.values())
 
@@ -444,3 +446,23 @@ def test_the_check_command_reports_each_model_and_fails_when_one_does_not_answer
     out = capsys.readouterr().out
     assert "ok    qwen3.8-27b" in out and "tool call=read_file" in out
     assert "FAIL  gemma" in out and "FAKE-or-key" not in out
+
+
+def test_the_agent_dry_run_needs_a_tool_call_and_a_second_step(capsys):
+    from gateway.check import check_agent
+    cfg = {**CONFIG, "budgets": {"max_retry_wait_seconds": 0}}
+    read = NS(id="c1", function=NS(name="read", arguments='{"path": "calc.py"}'))
+    edit = NS(id="c2", function=NS(name="replace", arguments='{}'))
+    good = factory([reply(content="", tool_calls=[read]), reply(content="", tool_calls=[edit])])
+    texty = factory([reply(content="I would read the file.", model="google/gemma-4-31b-it:free")])
+
+    class Gw(Gateway):
+        def get_client(self, name, **kw):
+            return super().get_client(name, make_openai=good if name == "qwen3.8-27b" else texty,
+                                      sleep=no_sleep, **kw)
+
+    assert check_agent(Gw(cfg), ["qwen3.8-27b"]) is True
+    assert check_agent(Gw(cfg), ["gemma"]) is False
+    out = capsys.readouterr().out
+    assert "ok    qwen3.8-27b (agent): step 1 read, step 2 replace" in out
+    assert "FAIL  gemma (agent): answered in text" in out
