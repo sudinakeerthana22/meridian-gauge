@@ -1,0 +1,12 @@
+{
+  "task_id": "demo-task-01",
+  "model_requested": "open-demo-b",
+  "model_served": "open-demo-b",
+  "host": "synthetic",
+  "ended": "finished",
+  "steps": 11,
+  "minutes": 4,
+  "tokens_in": 1000,
+  "tokens_out": 100,
+  "cost_usd": 0.02
+}

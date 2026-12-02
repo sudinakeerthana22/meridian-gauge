@@ -1,0 +1,12 @@
+{
+  "task_id": "demo-task-05",
+  "model_requested": "commercial-reference",
+  "model_served": "commercial-reference",
+  "host": "synthetic",
+  "ended": "finished",
+  "steps": 15,
+  "minutes": 9,
+  "tokens_in": 5000,
+  "tokens_out": 500,
+  "cost_usd": 0.15
+}

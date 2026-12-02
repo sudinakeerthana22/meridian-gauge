@@ -92,6 +92,13 @@ def host_label(base_url: str, override: str | None = None) -> str:
     return parts[-2] if len(parts) >= 2 else (hostname or "unknown")
 
 
+def _int(v) -> int:
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def price(tokens_in: int, tokens_out: int, price_in_per_m: float, price_out_per_m: float) -> float:
     return (tokens_in * price_in_per_m + tokens_out * price_out_per_m) / 1_000_000
 
@@ -125,6 +132,7 @@ class GatewayClient:
         self._clock = clock
         self._api_key = api_key or ""
         self.waited_seconds = 0.0  # total over the client's life; the agent subtracts it from its time limit
+        self.attempt = ""          # "<task> / <model>"; the orchestrator sets it so each log line names its attempt
 
         # Names a reply may carry. Through the proxy, the served name can be either the model's
         # own id or the proxy's alias (the config name); anything else is a different model.
@@ -151,8 +159,9 @@ class GatewayClient:
                 self.on_retry(error, wait)
 
         started = self._clock()
+        extra: dict = {}
         try:
-            message, calls, tin, tout, served = call_with_retries(
+            message, calls, tin, tout, served, extra = call_with_retries(
                 lambda: self._request(messages, tools), self.retry_wait_seconds,
                 sleep=self._sleep, on_retry=note_wait)
         except Exception as e:
@@ -174,10 +183,10 @@ class GatewayClient:
 
         cost = price(tin, tout, self.price_in_per_m, self.price_out_per_m)
         self._log(ok=True, seconds=seconds, waited=waited_this_call, served=served,
-                  tokens_in=tin, tokens_out=tout, cost=cost, unverified=unverified)
+                  tokens_in=tin, tokens_out=tout, cost=cost, unverified=unverified, extra=extra)
         return GatewayReply(message=message, tool_calls=calls, tokens_in=tin, tokens_out=tout,
                             cost_usd=cost, model_served=served, seconds=seconds,
-                            waited_seconds=waited_this_call)
+                            waited_seconds=waited_this_call, **extra)
 
     # -- internals --
     def _request(self, messages: list[dict], tools: list[dict]):
@@ -201,7 +210,13 @@ class GatewayClient:
         usage = getattr(r, "usage", None)
         tin = getattr(usage, "prompt_tokens", 0) or 0
         tout = getattr(usage, "completion_tokens", 0) or 0
-        return message, calls, tin, tout, getattr(r, "model", "") or ""
+        extra = {
+            "tokens_cached": _int(getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", 0)),
+            "tokens_reasoning": _int(getattr(getattr(usage, "completion_tokens_details", None),
+                                             "reasoning_tokens", 0)),
+            "finish_reason": str(getattr(r.choices[0], "finish_reason", "") or ""),
+        }
+        return message, calls, tin, tout, getattr(r, "model", "") or "", extra
 
     def _redact(self, text: str) -> str:
         return text.replace(self._api_key, "***") if self._api_key else text
@@ -216,7 +231,7 @@ class GatewayClient:
 
     def _log(self, ok: bool, seconds: float, waited: float, served: str = "",
              tokens_in: int = 0, tokens_out: int = 0, cost: float = 0.0,
-             unverified: bool = False, error: str = "") -> None:
+             unverified: bool = False, error: str = "", extra: dict | None = None) -> None:
         if not self.log_path:
             return
         line = {
@@ -226,6 +241,11 @@ class GatewayClient:
             "cost_usd": round(cost, 6), "seconds": round(seconds, 3),
             "waited_seconds": round(waited, 3),
         }
+        for k, v in (extra or {}).items():
+            if v:
+                line[k] = v
+        if self.attempt:
+            line["attempt"] = self.attempt  # "<task> / <model>", set by the orchestrator
         if unverified:
             line["served_unverified"] = True  # the host did not say which model answered
         if error:

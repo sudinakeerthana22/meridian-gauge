@@ -1,0 +1,14 @@
+{
+  "task_id": "demo-task-02",
+  "model_requested": "open-demo-a",
+  "model_served": "open-demo-a",
+  "host": "synthetic",
+  "ended": "time_limit",
+  "steps": 12,
+  "minutes": 4,
+  "tokens_in": 2000,
+  "tokens_out": 200,
+  "cost_usd": 0,
+  "gpu_hours": 0.2,
+  "gpu_hourly_rate_usd": 0.5
+}

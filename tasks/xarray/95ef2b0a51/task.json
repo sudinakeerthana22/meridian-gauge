@@ -1,0 +1,13 @@
+{
+ "task_id": "95ef2b0a51",
+ "commit": "95ef2b0a5157939d7d93c74beb410ceb65b63f6f",
+ "parent": "7fdf7815023f56dd2a42a21ab870c2b1df43c2d9",
+ "test_files": [
+  "xarray/tests/test_indexes.py"
+ ],
+ "hidden_tests": [
+  "xarray/tests/test_indexes.py::TestPandasMultiIndex::test_stack_falsy_level_names[empty_str]",
+  "xarray/tests/test_indexes.py::TestPandasMultiIndex::test_stack_falsy_level_names[false]",
+  "xarray/tests/test_indexes.py::TestPandasMultiIndex::test_stack_falsy_level_names[zero]"
+ ]
+}

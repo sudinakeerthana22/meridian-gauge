@@ -1,0 +1,18 @@
+{
+  "task_id": "demo-task-03",
+  "model": "open-demo-b",
+  "hidden_tests": {
+    "passed": 0,
+    "total": 1,
+    "failed": [
+      "synthetic_test"
+    ]
+  },
+  "existing_tests_broken": [],
+  "runtime_errors": [
+    "synthetic setup error"
+  ],
+  "solved_strict": false,
+  "solved_wording_ignored": false,
+  "needs_review": false
+}

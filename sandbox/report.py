@@ -111,4 +111,12 @@ def grade(report: Report, hidden_tests: list[str], keep_passing: list[str],
         "runtime_errors": errors[:50],
         "solved_strict": strict,
         "solved_wording_ignored": strict or wording,
+        # More detail for reports (not used for the score):
+        "hidden_passed": passed,
+        "existing_tests": {"checked": len(keep_passing), "broken": len(broken)},
+        "failure_messages": {t: (report.tests[t].message or "")[:300]
+                             for t in (failed + broken)[:30] if t in report.tests},
+        "tests_seen": len(report.tests),
+        "timed_out": report.timed_out,
+        "exit_code": report.exit_code,
     }

@@ -20,6 +20,10 @@ class ModelReply:
     tokens_out: int = 0
     cost_usd: float = 0.0
     model_served: str = ""
+    # Extra usage details, when the host reports them (0 / "" otherwise). Kept for reporting.
+    tokens_cached: int = 0        # input tokens read from the host's prompt cache (part of tokens_in)
+    tokens_reasoning: int = 0     # output tokens spent on hidden reasoning (part of tokens_out)
+    finish_reason: str = ""       # "stop", "tool_calls", "length", ...
 
 
 class EmptyReply(Exception):

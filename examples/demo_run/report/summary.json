@@ -1,0 +1,90 @@
+{
+  "attempts": 15,
+  "unique_tasks": 5,
+  "models": {
+    "commercial-reference": {
+      "attempts": 5,
+      "unique_tasks": 5,
+      "solved_strict": 5,
+      "solved_wording_ignored": 5,
+      "known_cost_total": 0.44999999999999996,
+      "cost_records": 5,
+      "average_cost": 0.09,
+      "cost_per_solved": 0.09,
+      "average_minutes": 7.0,
+      "time_records": 5,
+      "failures": {
+        "passed": 5
+      }
+    },
+    "open-demo-a": {
+      "attempts": 5,
+      "unique_tasks": 5,
+      "solved_strict": 2,
+      "solved_wording_ignored": 2,
+      "known_cost_total": 0.75,
+      "cost_records": 5,
+      "average_cost": 0.15,
+      "cost_per_solved": 0.375,
+      "average_minutes": 5.0,
+      "time_records": 5,
+      "failures": {
+        "passed": 2,
+        "ran out of budget": 1,
+        "broke existing tests": 1,
+        "needs review": 1
+      }
+    },
+    "open-demo-b": {
+      "attempts": 5,
+      "unique_tasks": 5,
+      "solved_strict": 2,
+      "solved_wording_ignored": 3,
+      "known_cost_total": 0.3,
+      "cost_records": 5,
+      "average_cost": 0.06,
+      "cost_per_solved": 0.15,
+      "average_minutes": 6.0,
+      "time_records": 5,
+      "failures": {
+        "wording only": 1,
+        "passed": 2,
+        "runtime/setup error \u2014 needs review": 1,
+        "failed tests": 1
+      }
+    }
+  },
+  "baseline": "commercial-reference",
+  "savings": {
+    "open-demo-a": {
+      "paired_tasks": 2,
+      "baseline_cost": 0.18,
+      "candidate_cost": 0.3,
+      "savings_usd": -0.12,
+      "savings_percent": -66.66666666666667
+    },
+    "open-demo-b": {
+      "paired_tasks": 2,
+      "baseline_cost": 0.21,
+      "candidate_cost": 0.14,
+      "savings_usd": 0.06999999999999998,
+      "savings_percent": 33.33333333333333
+    }
+  },
+  "dropped_tasks": [
+    {
+      "task_id": "demo-dropped",
+      "reason": "Synthetic example: acceptance tests failed to load at starting commit."
+    }
+  ],
+  "warnings": [],
+  "limitations": [
+    "Passing these tests supports only the sampled tasks; it does not prove equal overall code quality.",
+    "Maintainability, security, production performance, repeated-run reliability and untested behavior were not measured.",
+    "Public repository tasks can have appeared in model training data; contamination has not been ruled out.",
+    "Savings compare paired, strictly solved tasks with known costs. They exclude fallback, review, migration and hosting overhead beyond recorded GPU rental.",
+    "A wording-ignored pass is a separate diagnostic score, not a strict pass.",
+    "Missing, invalid or incomplete records require review. Missing costs are unknown, never assumed to be zero."
+  ],
+  "practice_data": true
+}
