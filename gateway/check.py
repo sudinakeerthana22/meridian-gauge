@@ -8,6 +8,12 @@ call tools. It costs a fraction of a cent per model. With MCP set up, it then as
 each MCP server's tools (free). Exit code 0 means every model answered and every server is up.
 
     python -m gateway.check config.yaml --mcp-only    # only the MCP servers (free)
+    python -m gateway.check config.yaml --agent       # also a two-step dry run as the coding agent
+
+--agent gives each model the coding agent's real instructions and tools, sends back a tool result
+and checks the model carries on. That is exactly what every step of an attempt does, so a model
+that fails here would fail every task for a reason that has nothing to do with coding. About
+2,000 tokens per model (under a cent, even for the largest).
 """
 from __future__ import annotations
 
@@ -20,6 +26,48 @@ TOOLS = [{"type": "function", "function": {
     "parameters": {"type": "object", "properties": {"path": {"type": "string"}},
                    "required": ["path"]}}}]
 MESSAGES = [{"role": "user", "content": "Use the read_file tool to open README.md."}]
+
+
+def check_agent(gateway, names: list[str]) -> bool:
+    """Two agent steps per model: the first must call one of the agent's tools; the second,
+    after the tool's output, must answer without an error (another tool call or text)."""
+    from coding_agent import SYSTEM_PROMPT, TOOL_NAMES, TOOL_SPECS
+    task = ("Task: the function `double` in /work/repo/calc.py returns x + 2 instead of x * 2. "
+            "Fix it. Start by reading the file.")
+    all_ok = True
+    for name in names:
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": task}]
+        try:
+            client = gateway.get_client(name)
+            r1 = client.chat(list(messages), TOOL_SPECS)
+            if not r1.tool_calls:
+                all_ok = False
+                print(f"FAIL  {name} (agent): answered in text instead of calling a tool. Try once more; "
+                      f"if it happens again, this model cannot drive the agent and would fail every task.")
+                continue
+            call = r1.tool_calls[0]
+            if call.name not in TOOL_NAMES:
+                all_ok = False
+                print(f"FAIL  {name} (agent): called an unknown tool {call.name!r}")
+                continue
+            messages += [r1.message, {"role": "tool", "tool_call_id": call.id,
+                                      "content": "def double(x):\n    return x + 2\n"}]
+            r2 = client.chat(list(messages), TOOL_SPECS)
+        except GatewayError as e:
+            all_ok = False
+            print(f"FAIL  {name} (agent): {e}")
+            continue
+        nxt = r2.tool_calls[0].name if r2.tool_calls else "text"
+        extra = []
+        if getattr(r2, "tokens_cached", 0):
+            extra.append(f"cached={r2.tokens_cached}")
+        if getattr(r2, "tokens_reasoning", 0):
+            extra.append(f"reasoning={r2.tokens_reasoning}")
+        cost = r1.cost_usd + r2.cost_usd
+        print(f"ok    {name} (agent): step 1 {call.name}, step 2 {nxt}; served={r2.model_served or '?'} "
+              f"tokens={r1.tokens_in + r2.tokens_in}+{r1.tokens_out + r2.tokens_out} "
+              f"{' '.join(extra) + ' ' if extra else ''}cost=${cost:.5f} time={r1.seconds + r2.seconds:.1f}s")
+    return all_ok
 
 
 def check(gateway, names: list[str]) -> bool:
@@ -110,8 +158,12 @@ def main(argv: list[str]) -> int:
     args = argv[2:]
     if args == ["--mcp-only"]:
         return 0 if check_mcp(gw.config) else 1
-    names = args or list(gw.config.get("run_models") or gw.names())
+    agent = "--agent" in args
+    names = [a for a in args if a != "--agent"] or list(gw.config.get("run_models") or gw.names())
     models_ok = check(gw, names)
+    if agent and models_ok:
+        print("Dry run as the coding agent (two steps each):")
+        models_ok = check_agent(gw, names)
     return 0 if check_mcp(gw.config) and models_ok else 1
 
 

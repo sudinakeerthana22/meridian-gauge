@@ -25,14 +25,28 @@ a pull request before any code is written (see the build guide).
 | `mcp_servers/` | Our MCP servers: `xarray_sandbox` and `report` ([README](mcp_servers/README.md)) |
 | `pipeline/` | The whole flow in one command |
 
-## Run it
+## Run it from the console (the usual way)
+
+```bash
+bash scripts/1_gateway.sh       # window 1: gateway (types your keys, hidden); leave it open
+bash scripts/4_console.sh       # window 2: checks every model and MCP server, then opens the console
+```
+
+`4_console.sh` first runs a cheap check (under a cent a model): each model in `run_models` must
+answer, call one of the agent's tools and carry on after the tool's output, the same as every step
+of an attempt. It stops before any spending if one fails. Then the console opens at
+http://localhost:8765: pick tasks and models (the four in `run_models` are selected), check the
+run plan's cost estimate, and press **Start real run**. Use `bash scripts/4_console.sh --free` to
+try everything with the free scripted model only.
+
+## Run it from the command line
 
 With the LiteLLM proxy running ([gateway/README.md](gateway/README.md)) and Docker:
 
 ```bash
-python -m gateway.check config.yaml                                  # models and MCP servers answer
+python -m gateway.check config.yaml --agent                          # models, tool use, MCP servers
 python -m pipeline config.yaml --tasks b3f5db3728 --models scripted --agent-model scripted   # free
-python -m pipeline config.yaml --tasks b3f5db3728 --models gpt-oss-20b                     # ~$0.02
+python -m pipeline config.yaml --tasks bdefbed7b6                    # one small task x run_models (~$2)
 python -m pipeline config.yaml                                       # all tasks x run_models
 ```
 
