@@ -27,6 +27,14 @@ a pull request before any code is written (see the build guide).
 
 ## Run it from the console (the usual way)
 
+**On a Mac: double-click `Meridian Gauge.command`** in Finder. It asks for your DeepInfra key
+(hidden; press Enter for the free scripted model only), starts the gateway, checks every model and
+opens the console in your browser. Keep its window open while you work; closing it stops
+everything. The first time, macOS may ask to confirm: right-click the file, Open, then Open.
+Docker Desktop must be running.
+
+The same, from two terminal windows:
+
 ```bash
 bash scripts/1_gateway.sh       # window 1: gateway (types your keys, hidden); leave it open
 bash scripts/4_console.sh       # window 2: checks every model and MCP server, then opens the console

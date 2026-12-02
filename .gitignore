@@ -18,3 +18,5 @@ litellm_config.yaml
 .idea/
 .DS_Store
 *.log
+config.yaml.bak
+runs/check.log
