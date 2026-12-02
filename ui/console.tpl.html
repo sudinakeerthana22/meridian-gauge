@@ -382,7 +382,7 @@ function stepSub(id){
   const nT=S.tasks.size, nM=S.models.size;
   return {repo:`${REPO.name} · ${TASKS.length} tasks`, tasks:`${nT} of ${TASKS.length} selected`, models:`${nM} selected`,
     config:`${S.cfg.steps} steps · ${S.cfg.minutes} min · $${S.cfg.cap.toFixed(2)} cap`,
-    run: S.run.state==="done"?"Finished":S.run.state==="running"||S.run.state==="paused"?`${Math.round(100*Math.min(1,S.run.t/S.run.end))}% complete`:"Not started",
+    run: S.run.state==="done"?(S.run.stopped?"Stopped":"Finished"):S.run.state==="running"||S.run.state==="paused"?(S.run.live?(()=>{const r=liveStats(); return `${r.done} of ${r.total} attempts done`;})():`${Math.round(100*Math.min(1,S.run.t/S.run.end))}% complete`):"Not started",
     report: S.run.state==="done"?"Ready":"Waits for the run"}[id];
 }
 function stepDone(id){
@@ -397,8 +397,20 @@ function renderSteps(){
   p.className="pill"+(st==="running"?" live":st==="done"?" ok":"");
   p.lastElementChild.textContent = st==="running"?(S.run.live?"Running (live)":"Running"):st==="paused"?"Paused":st==="done"?(S.run.stopped?"Stopped · partial report":"Report ready"):(LIVE?"Live · ready":"Replay");
 }
+// The run plan's money: an estimate before a live run; once it has started, what was really spent
+// (graded attempts plus the one running), per model.
+function actualSpend(){
+  const rows=[...S.models].map(m=>{
+    let cost=0, time=0;
+    for(const t of S.tasks){ const c=cell(m,t); if(c && S.run.sel?.has(m+"|"+t)){ cost+=c.usd||0; time+=c.sec||0; } }
+    if(S.run.state==="running" && S.run.current?.model===m) cost+=S.run.current.cost||0;
+    return {m, cost, time};
+  });
+  return {rows, cost:rows.reduce((a,r)=>a+r.cost,0), time:S.run.secs||0};
+}
 function renderPlan(){
-  const e=estimate(), st=S.run.state;
+  const st=S.run.state, real=LIVE&&st!=="idle"&&S.run.live, e=real?{...estimate(),...actualSpend()}:estimate();
+  if(LIVE) e.attempts=S.tasks.size*S.models.size;
   const cta = st==="done" ? `<button class="btn primary" data-go="report">Open report</button>`
     : st==="running"||st==="paused" ? `<button class="btn" data-go="run">View progress</button>`
     : `<button class="btn primary" id="startBtn" ${S.tasks.size&&S.models.size?"":"disabled"}>${ICON.play} ${LIVE?"Start real run":"Start run"}</button>`;
@@ -408,11 +420,11 @@ function renderPlan(){
       <dt>Attempts</dt><dd>${e.attempts}</dd><dt>Order</dt><dd>one attempt at a time</dd></dl>
     <div class="est">
       <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-end">
-        <div><div class="eyebrow">Token spend</div><div class="big">${usd(e.cost)}</div></div>
-        <div style="text-align:right"><div class="eyebrow">Wall time</div><div class="big">${dur(e.time)}</div></div>
+        <div><div class="eyebrow">${real?"Spent so far":LIVE?"Estimated spend":"Token spend"}</div><div class="big">${usd(e.cost)}</div></div>
+        <div style="text-align:right"><div class="eyebrow">${real?"Elapsed":"Wall time"}</div><div class="big">${dur(e.time)}</div></div>
       </div>
       ${e.rows.map(r=>`<div class="est-row"><span class="sw" style="background:var(${MK[r.m].color})"></span><span>${esc(r.m)}</span><span class="v">${MK[r.m].group==="self"?"free":usd(r.cost)}</span><span class="v">${dur(r.time)}</span></div>`).join("")}
-      <p class="note">${LIVE?(e.rows.some(r=>r.guessed)?`Estimate. Attempts with no result yet use the average token use of ${DATA.tokenGuess.attempts?`${DATA.tokenGuess.attempts} earlier paid attempts`:"a typical attempt"} (${tok(DATA.tokenGuess.in)} in, ${tok(DATA.tokenGuess.out)} out) at each model's price, capped at ${usd(S.cfg.cap)} each; real use varies by model.`:"From earlier results of these tasks in this folder."):"From the recorded attempts on these tasks."} Free models cost no tokens.</p>
+      <p class="note">${real?"What this run has really spent: graded attempts plus the one running, at the prices in config.yaml.":LIVE?(e.rows.some(r=>r.guessed)?`Estimate. Attempts with no result yet use the average token use of ${DATA.tokenGuess.attempts?`${DATA.tokenGuess.attempts} earlier paid attempts`:"a typical attempt"} (${tok(DATA.tokenGuess.in)} in, ${tok(DATA.tokenGuess.out)} out) at each model's price, capped at ${usd(S.cfg.cap)} each; real use varies by model.`:"From earlier results of these tasks in this folder."):"From the recorded attempts on these tasks."} Free models cost no tokens.</p>
     </div>
     ${cta}
   </div></section>`;
@@ -605,7 +617,8 @@ async function livePoll(){
 async function liveStop(){ try{ await fetch("/api/stop",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}); toast("Stopping: the sandbox is cleaned up first"); }catch(e){} }
 function liveStats(){
   const pairs=[...(S.run.sel||[])].map(k=>k.split("|")), got=pairs.map(([m,t])=>cell(m,t)).filter(Boolean);
-  return {done:got.length,total:pairs.length,passed:got.filter(c=>c.s==="passed").length,spend:got.reduce((a,c)=>a+(c.usd||0),0)};
+  const live=S.run.state==="running"&&S.run.current?(S.run.current.cost||0):0;  // the attempt still running
+  return {done:got.length,total:pairs.length,passed:got.filter(c=>c.s==="passed").length,spend:got.reduce((a,c)=>a+(c.usd||0),0)+live};
 }
 
 /* ---------- step: run (replay) ---------- */
@@ -649,9 +662,11 @@ function cellClass(m,t){
   const st=S.run.state; if(st==="idle") return ["q",""];
   if(S.run.live){
     if(!S.run.sel?.has(m+"|"+t)) return ["x","–"];
-    const c=cell(m,t);
+    const c=cell(m,t), now=S.run.state==="running" && S.run.current?.task===t && S.run.current?.model===m;
+    if(c && c.s==="unscored" && now) return ["r","grading",90];   // the attempt ended; its grade is on the way
     if(c) return c.s==="passed"?["p","✓ "+c.k]: c.s==="unscored"?["u","not graded"]:["f",c.k];
-    if(S.run.current && S.run.current.task===t && S.run.current.model===m) return ["r","working",60];
+    if(now)
+      return ["r", S.run.current.steps?`step ${S.run.current.steps} · ${usd(S.run.current.cost)}`:"starting", 60];
     return [st==="running"?"q":"x", st==="running"?"":"–"];
   }
   const p=S.run.plan?.[m+"|"+t]; if(!p) return ["x","–"];
@@ -690,6 +705,7 @@ function viewRun(){
 function paintRun(){
   if(S.step!=="run") { renderSteps(); return; }
   if(S.run.live){
+    renderSteps(); renderPlan();   // the step list and run plan follow the real run too
     const r=liveStats(), set=(id,v)=>{const el=$("#"+id); if(el) el.textContent=v;};
     set("rTime",dur(S.run.secs||0)); set("rDone",r.done); set("rPass",r.passed); set("rSpend",usd(r.spend));
     const bar=$("#rBar"); if(bar) bar.style.width=(r.total?100*r.done/r.total:0)+"%";

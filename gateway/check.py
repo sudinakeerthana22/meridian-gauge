@@ -18,6 +18,7 @@ that fails here would fail every task for a reason that has nothing to do with c
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 from . import GatewayError, load_gateway
 
@@ -68,6 +69,36 @@ def check_agent(gateway, names: list[str]) -> bool:
               f"tokens={r1.tokens_in + r2.tokens_in}+{r1.tokens_out + r2.tokens_out} "
               f"{' '.join(extra) + ' ' if extra else ''}cost=${cost:.5f} time={r1.seconds + r2.seconds:.1f}s")
     return all_ok
+
+
+def check_tasks(config: dict, root: Path | None = None) -> bool:
+    """Every task's commits are in the local repository (repo_path). A copy older than a task
+    cannot build that task's answer key, which would only show up partway through a run."""
+    import json
+    import subprocess
+    root = root or Path(__file__).resolve().parent.parent
+    repo = Path(config.get("repo_path", "../xarray"))
+    if not repo.is_absolute():
+        repo = (root / repo).resolve()
+    tasks = sorted((root / "tasks" / repo.name).glob("*/task.json"))
+    if not (repo / ".git").exists():
+        print(f"FAIL  tasks: no git repository at {repo} (repo_path in config.yaml)")
+        return False
+    missing = []
+    for tj in tasks:
+        meta = json.loads(tj.read_text())
+        for commit in (meta.get("parent"), meta.get("commit")):
+            r = subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"{commit}^{{commit}}"],
+                               capture_output=True)
+            if r.returncode:
+                missing.append(tj.parent.name)
+                break
+    if missing:
+        print(f"FAIL  tasks: {len(missing)} of {len(tasks)} need commits your copy of {repo.name} does not "
+              f"have ({', '.join(missing)}). Update it: cd {repo} && git fetch origin")
+        return False
+    print(f"ok    tasks: all {len(tasks)} tasks' commits are in {repo}")
+    return True
 
 
 def check(gateway, names: list[str]) -> bool:
@@ -158,13 +189,14 @@ def main(argv: list[str]) -> int:
     args = argv[2:]
     if args == ["--mcp-only"]:
         return 0 if check_mcp(gw.config) else 1
+    tasks_ok = check_tasks(gw.config)
     agent = "--agent" in args
     names = [a for a in args if a != "--agent"] or list(gw.config.get("run_models") or gw.names())
     models_ok = check(gw, names)
     if agent and models_ok:
         print("Dry run as the coding agent (two steps each):")
         models_ok = check_agent(gw, names)
-    return 0 if check_mcp(gw.config) and models_ok else 1
+    return 0 if check_mcp(gw.config) and models_ok and tasks_ok else 1
 
 
 if __name__ == "__main__":

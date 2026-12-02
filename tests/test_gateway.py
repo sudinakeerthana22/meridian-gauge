@@ -466,3 +466,25 @@ def test_the_agent_dry_run_needs_a_tool_call_and_a_second_step(capsys):
     out = capsys.readouterr().out
     assert "ok    qwen3.8-27b (agent): step 1 read, step 2 replace" in out
     assert "FAIL  gemma (agent): answered in text" in out
+
+
+def test_the_check_names_tasks_whose_commits_the_local_copy_lacks(tmp_path, capsys):
+    import json, subprocess
+    from gateway.check import check_tasks
+    repo = tmp_path / "xarray"
+    repo.mkdir()
+    g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True).stdout.strip()
+    g("init", "-q"); g("config", "user.email", "t@t"); g("config", "user.name", "t")
+    (repo / "a").write_text("1"); g("add", "-A"); g("commit", "-qm", "one")
+    first = g("rev-parse", "HEAD")
+    (repo / "a").write_text("2"); g("add", "-A"); g("commit", "-qm", "two")
+    second = g("rev-parse", "HEAD")
+    for name, commit in (("have", second), ("newer", "b369e48c535eae5f0a0fc21b8e64669f7ab97b00")):
+        d = tmp_path / "tasks" / "xarray" / name
+        d.mkdir(parents=True)
+        (d / "task.json").write_text(json.dumps({"parent": first, "commit": commit}))
+    assert check_tasks({"repo_path": str(repo)}, root=tmp_path) is False
+    out = capsys.readouterr().out
+    assert "1 of 2 need commits" in out and "newer" in out and "git fetch origin" in out
+    (tmp_path / "tasks" / "xarray" / "newer" / "task.json").unlink()
+    assert check_tasks({"repo_path": str(repo)}, root=tmp_path) is True

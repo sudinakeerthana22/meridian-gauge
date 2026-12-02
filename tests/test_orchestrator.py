@@ -23,7 +23,8 @@ def setup(tmp_path, monkeypatch):
     def fake_key(task, settings, out):
         calls["key"].append(task.task_id)
         out.mkdir(parents=True, exist_ok=True)
-        (out / "answer_key.json").write_text(json.dumps({"hidden_tests": ["t"], "keep_passing": [], "usable": True}))
+        (out / "answer_key.json").write_text(json.dumps({"hidden_tests": ["t"], "keep_passing": [], "usable": True,
+                                                         "sandbox_env": sandbox.SANDBOX_ENV}))
 
     def fake_start(task, settings, tag):
         calls["start"].append((task.task_id, tag))
@@ -78,6 +79,19 @@ def test_a_rerun_skips_finished_pairs_and_reuses_the_answer_key(setup):
     assert calls["key"] == ["b3f5db3728"]
     summary = json.loads((run / "summary.json").read_text())
     assert set(summary) == {"xarray-b3f5db3728 / gpt-oss-20b", "xarray-b3f5db3728 / gemma-4-31b"}
+
+
+def test_an_answer_key_from_an_older_sandbox_is_rebuilt_or_flagged(setup, capsys):
+    cfg, run, calls = setup
+    key = run / "tasks" / "xarray-b3f5db3728" / "answer_key.json"
+    key.parent.mkdir(parents=True)
+    key.write_text(json.dumps({"hidden_tests": ["t"], "keep_passing": [], "usable": True}))  # no sandbox_env
+    orch.main([str(cfg), "--tasks", "b3f5db3728", "--models", "gpt-oss-20b"])
+    assert calls["key"] == ["b3f5db3728"]                  # nothing graded against it: rebuilt
+    data = json.loads(key.read_text()); data.pop("sandbox_env"); key.write_text(json.dumps(data))
+    orch.main([str(cfg), "--tasks", "b3f5db3728", "--models", "gpt-oss-20b", "gemma-4-31b"])
+    assert calls["key"] == ["b3f5db3728"]                  # attempts graded against it: kept, flagged
+    assert "older sandbox; use a new run name" in capsys.readouterr().out
 
 
 def test_ctrl_c_removes_the_sandbox_and_a_rerun_finishes_the_rest(setup):
