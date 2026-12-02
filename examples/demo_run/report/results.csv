@@ -1,0 +1,16 @@
+task_id,model,solved_strict,solved_wording_ignored,category,complete,minutes,tokens_in,tokens_out,cost_usd,cost_basis,ended,runtime_errors,existing_tests_broken
+demo-task-01,commercial-reference,True,True,passed,True,5,1000,100,0.03,recorded API cost,finished,[],[]
+demo-task-01,open-demo-a,True,True,passed,True,3,1000,100,0.05,GPU rental estimate,finished,[],[]
+demo-task-01,open-demo-b,False,True,wording only,True,4,1000,100,0.02,recorded API cost,finished,[],[]
+demo-task-02,commercial-reference,True,True,passed,True,6,2000,200,0.06,recorded API cost,finished,[],[]
+demo-task-02,open-demo-a,False,False,ran out of budget,True,4,2000,200,0.1,GPU rental estimate,time_limit,[],[]
+demo-task-02,open-demo-b,True,True,passed,True,5,2000,200,0.04,recorded API cost,finished,[],[]
+demo-task-03,commercial-reference,True,True,passed,True,7,3000,300,0.09,recorded API cost,finished,[],[]
+demo-task-03,open-demo-a,False,False,broke existing tests,True,5,3000,300,0.15000000000000002,GPU rental estimate,finished,[],"[""synthetic_old_test""]"
+demo-task-03,open-demo-b,False,False,runtime/setup error — needs review,True,6,3000,300,0.06,recorded API cost,finished,"[""synthetic setup error""]",[]
+demo-task-04,commercial-reference,True,True,passed,True,8,4000,400,0.12,recorded API cost,finished,[],[]
+demo-task-04,open-demo-a,False,False,needs review,True,6,4000,400,0.2,GPU rental estimate,finished,[],[]
+demo-task-04,open-demo-b,False,False,failed tests,True,7,4000,400,0.08,recorded API cost,finished,[],[]
+demo-task-05,commercial-reference,True,True,passed,True,9,5000,500,0.15,recorded API cost,finished,[],[]
+demo-task-05,open-demo-a,True,True,passed,True,7,5000,500,0.25,GPU rental estimate,finished,[],[]
+demo-task-05,open-demo-b,True,True,passed,True,8,5000,500,0.1,recorded API cost,finished,[],[]

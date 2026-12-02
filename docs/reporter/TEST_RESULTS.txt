@@ -1,0 +1,23 @@
+test_api_cost_does_not_add_gpu_rental (test_reporter_offline.ReporterTests.test_api_cost_does_not_add_gpu_rental) ... ok
+test_dropped_task (test_reporter_offline.ReporterTests.test_dropped_task) ... ok
+test_empty_run_clear_error (test_reporter_offline.ReporterTests.test_empty_run_clear_error) ... ok
+test_failure_categories (test_reporter_offline.ReporterTests.test_failure_categories) ... ok
+test_failure_spend_included (test_reporter_offline.ReporterTests.test_failure_spend_included) ... ok
+test_gpu_not_double_counted (test_reporter_offline.ReporterTests.test_gpu_not_double_counted) ... ok
+test_html_escape_and_outputs (test_reporter_offline.ReporterTests.test_html_escape_and_outputs) ... ok
+test_identity_mismatch (test_reporter_offline.ReporterTests.test_identity_mismatch) ... ok
+test_malformed_json_visible (test_reporter_offline.ReporterTests.test_malformed_json_visible) ... ok
+test_missing_cost_not_zero (test_reporter_offline.ReporterTests.test_missing_cost_not_zero) ... ok
+test_missing_gpu_rate_is_unknown (test_reporter_offline.ReporterTests.test_missing_gpu_rate_is_unknown) ... ok
+test_missing_result_visible (test_reporter_offline.ReporterTests.test_missing_result_visible) ... ok
+test_missing_time_and_nonfinite_cost (test_reporter_offline.ReporterTests.test_missing_time_and_nonfinite_cost) ... ok
+test_paired_savings (test_reporter_offline.ReporterTests.test_paired_savings) ... ok
+test_real_agent_cost_cap_and_error_names (test_reporter_offline.ReporterTests.test_real_agent_cost_cap_and_error_names) ... ok
+test_string_boolean_not_truthy (test_reporter_offline.ReporterTests.test_string_boolean_not_truthy) ... ok
+test_unsolved_and_unpaired_not_in_savings (test_reporter_offline.ReporterTests.test_unsolved_and_unpaired_not_in_savings) ... ok
+test_zero_solves_has_no_cost_per_solve (test_reporter_offline.ReporterTests.test_zero_solves_has_no_cost_per_solve) ... ok
+
+----------------------------------------------------------------------
+Ran 18 tests in 0.008s
+
+OK

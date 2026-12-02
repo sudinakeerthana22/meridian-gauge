@@ -163,6 +163,112 @@ def bar_chart(title: str, values: dict[str, float], fmt: str, max_value: float |
     return "".join(parts)
 
 
+# ---------- review: Varsha's checks (reporter/offline.py) ----------
+
+OUTCOME_ORDER = ["passed", "wording only", "failed tests", "broke existing tests", "ran out of budget",
+                 "runtime/setup error — needs review", "infrastructure", "needs review"]
+
+
+def review(run: Path, cfg: dict | None = None) -> dict:
+    """Outcomes per model, cost coverage, paired savings against a baseline model, what was not
+    measured, dropped tasks and data warnings. Never stops the report: on any problem it
+    returns the problem as a data warning."""
+    try:
+        from reporter.offline import LIMITS, collect as review_collect, summarize as review_summarize
+        rows, dropped, warnings = review_collect(run)
+        baseline = ((cfg or {}).get("reporter") or {}).get("baseline") or None
+        if baseline and baseline not in {r["model"] for r in rows}:
+            warnings.append(f"baseline model {baseline!r} has no attempts in this run; no savings shown")
+            baseline = None
+        s = review_summarize(rows, baseline)
+        return {
+            "baseline": baseline,
+            "models": {n: {"outcomes": m["failures"], "cost_records": m["cost_records"],
+                           "attempts": m["attempts"], "cost_per_solved": m["cost_per_solved"],
+                           "time_records": m["time_records"]} for n, m in s["models"].items()},
+            "savings": s["savings"],
+            "limitations": list(LIMITS) + [INDICATOR_NOTE],
+            "dropped_tasks": dropped,
+            "warnings": warnings,
+        }
+    except Exception as e:  # noqa: BLE001 - the main report must still be written
+        return {"baseline": None, "models": {}, "savings": {}, "limitations": [INDICATOR_NOTE],
+                "dropped_tasks": [], "warnings": [f"review checks could not run: {type(e).__name__}: {e}"]}
+
+
+def _pct(v) -> str:
+    return "–" if v is None else f"{v:.1f}%"
+
+
+def _usd(v) -> str:
+    return "–" if v is None else f"${v:.4f}"
+
+
+def review_markdown(rv: dict) -> list[str]:
+    if not rv:
+        return []
+    lines = []
+    if rv["models"]:
+        cats = [c for c in OUTCOME_ORDER if any(c in m["outcomes"] for m in rv["models"].values())]
+        cats += sorted({c for m in rv["models"].values() for c in m["outcomes"]} - set(cats))
+        lines += ["", "## How attempts ended", "",
+                  "| Model | " + " | ".join(cats) + " | Cost known | Cost per solved task |",
+                  "|---|" + "---|" * (len(cats) + 2)]
+        for n, m in rv["models"].items():
+            lines.append(f"| {n} | " + " | ".join(str(m["outcomes"].get(c, 0)) for c in cats)
+                         + f" | {m['cost_records']}/{m['attempts']} | {_usd(m['cost_per_solved'])} |")
+    lines += ["", "## Savings against a baseline", ""]
+    if rv["baseline"]:
+        lines += [f"Baseline: {rv['baseline']}. Only tasks both models solved, with known costs, are compared.", "",
+                  "| Model | Tasks compared | Baseline cost | Model cost | Saved | Saved % |", "|---|---|---|---|---|---|"]
+        for n, v in rv["savings"].items():
+            pct = _pct(v["savings_percent"])
+            lines.append(f"| {n} | {v['paired_tasks']} | {_usd(v['baseline_cost'])} | {_usd(v['candidate_cost'])} "
+                         f"| {_usd(v['savings_usd'])} | {pct} |")
+    else:
+        lines.append("No baseline model in this run. Set `reporter.baseline` in the config to the name of a "
+                     "model in the run (for example a commercial reference) to compare costs.")
+    lines += ["", "## What was not measured", ""] + [f"- {x}" for x in rv["limitations"]]
+    if rv["dropped_tasks"]:
+        lines += ["", "## Dropped tasks", ""] + [f"- {d['task_id']}: {d['reason']}" for d in rv["dropped_tasks"]]
+    lines += ["", "## Data warnings", ""] + ([f"- {w}" for w in rv["warnings"]] or ["None."])
+    return lines
+
+
+def review_html(rv: dict) -> str:
+    if not rv:
+        return ""
+    e = html.escape
+    out = ""
+    if rv["models"]:
+        cats = [c for c in OUTCOME_ORDER if any(c in m["outcomes"] for m in rv["models"].values())]
+        cats += sorted({c for m in rv["models"].values() for c in m["outcomes"]} - set(cats))
+        rows = "".join(f"<tr><td>{e(n)}</td>" + "".join(f"<td>{m['outcomes'].get(c, 0)}</td>" for c in cats)
+                       + f"<td>{m['cost_records']}/{m['attempts']}</td><td>{e(_usd(m['cost_per_solved']))}</td></tr>"
+                       for n, m in rv["models"].items())
+        out += ("<h2>How attempts ended</h2><table><tr><th>Model</th>" + "".join(f"<th>{e(c)}</th>" for c in cats)
+                + f"<th>Cost known</th><th>Cost per solved task</th></tr>{rows}</table>")
+    out += "<h2>Savings against a baseline</h2>"
+    if rv["baseline"]:
+        rows = "".join(
+            f"<tr><td>{e(n)}</td><td>{v['paired_tasks']}</td><td>{e(_usd(v['baseline_cost']))}</td>"
+            f"<td>{e(_usd(v['candidate_cost']))}</td><td>{e(_usd(v['savings_usd']))}</td>"
+            f"<td>{_pct(v['savings_percent'])}</td></tr>"
+            for n, v in rv["savings"].items())
+        out += (f"<p>Baseline: {e(rv['baseline'])}. Only tasks both models solved, with known costs, are compared.</p>"
+                "<table><tr><th>Model</th><th>Tasks compared</th><th>Baseline cost</th><th>Model cost</th>"
+                f"<th>Saved</th><th>Saved %</th></tr>{rows}</table>")
+    else:
+        out += ("<p>No baseline model in this run. Set <code>reporter.baseline</code> in the config to the name "
+                "of a model in the run (for example a commercial reference) to compare costs.</p>")
+    out += "<h2>What was not measured</h2><ul>" + "".join(f"<li>{e(x)}</li>" for x in rv["limitations"]) + "</ul>"
+    if rv["dropped_tasks"]:
+        out += "<h2>Dropped tasks</h2><ul>" + "".join(
+            f"<li>{e(str(d['task_id']))}: {e(str(d['reason']))}</li>" for d in rv["dropped_tasks"]) + "</ul>"
+    out += "<h2>Data warnings</h2><ul>" + ("".join(f"<li>{e(w)}</li>" for w in rv["warnings"]) or "<li>None.</li>") + "</ul>"
+    return out
+
+
 def render_markdown(s: dict, summary_text: str, when: str) -> str:
     lines = [f"# Meridian Gauge results", "", f"Generated {when}. {s['attempts']} attempts, "
              f"${s['total_cost_usd']:.4f} in total.", ""]
@@ -189,6 +295,7 @@ def render_markdown(s: dict, summary_text: str, when: str) -> str:
               "|---|" + "---|" * len(models)]
     for task, per in s["tasks"].items():
         lines.append(f"| {task} | " + " | ".join(per.get(m, "-") for m in models) + " |")
+    lines += review_markdown(s.get("review"))
     return "\n".join(lines) + "\n"
 
 
@@ -246,6 +353,7 @@ th{{background:#f4f4f6}} .solved{{background:#e3f4e6}} .not-solved{{background:#
 {indicator_html(s)}
 <h2>By task</h2>
 <table><tr><th>Task</th>{"".join(f"<th>{html.escape(m)}</th>" for m in models)}</tr>{task_rows}</table>
+{review_html(s.get("review"))}
 </body></html>
 """
 
@@ -304,6 +412,7 @@ def write(run: Path, summary_text: str = "", cfg: dict | None = None) -> dict:
     if not rows:
         raise ToolError(f"no results yet in {run} (run the orchestrator first)")
     s = summarize(rows)
+    s["review"] = review(run, cfg)
     out = run / "report"
     out.mkdir(parents=True, exist_ok=True)
     when = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -327,6 +436,12 @@ def write(run: Path, summary_text: str = "", cfg: dict | None = None) -> dict:
     files = {"report_md": str(out / "report.md"), "report_html": str(out / "report.html"),
              "results_csv": str(out / "results.csv"), "attempts_jsonl": str(out / "attempts.jsonl"),
              "attempts_full_csv": str(out / "attempts_full.csv"), "attempts": len(rows)}
+    try:  # Varsha's standalone report, in its own folder so it never replaces the files above
+        from reporter.offline import write as offline_write
+        offline_write(run, out / "offline", s["review"]["baseline"])
+        files["offline_html"] = str(out / "offline" / "report.html")
+    except Exception as e:  # noqa: BLE001
+        files["offline_error"] = f"{type(e).__name__}: {e}"
     if cfg is not None:  # the interactive console (ui/), from the same run folder
         from ui.build_console import build
         files["console_html"] = build(cfg, [run], out / "console.html")["console_html"]
@@ -341,7 +456,10 @@ def run_summary(run_folder: str = "") -> dict:
     task, average minutes and steps, tokens, how attempts ended, and quality and performance
     indicators, which are not scored) and per task (who solved it)."""
     cfg = load_config()
-    return summarize(collect(run_dir(cfg, run_folder), cfg))
+    run = run_dir(cfg, run_folder)
+    s = summarize(collect(run, cfg))
+    s["review"] = review(run, cfg)
+    return s
 
 
 @mcp.tool()

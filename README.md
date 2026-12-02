@@ -21,7 +21,7 @@ a pull request before any code is written (see the build guide).
 | `coding_agent/` | Coding agent |
 | `orchestrator/` | Orchestrator |
 | `task_builder/` | Task builder agent (turns commits into fair tasks, reads GitHub through MCP) |
-| `reporter/` | Reporter agent (report through the report MCP server) |
+| `reporter/` | Reporter agent (report through the report MCP server); `reporter/offline.py` is the standalone reporter (Varsha), also used for the main report's outcome, savings, limitations and warnings sections |
 | `mcp_servers/` | Our MCP servers: `xarray_sandbox` and `report` ([README](mcp_servers/README.md)) |
 | `pipeline/` | The whole flow in one command |
 

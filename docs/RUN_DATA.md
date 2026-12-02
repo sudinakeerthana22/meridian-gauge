@@ -41,6 +41,7 @@ report on**, for example `zip -r final-4models.zip runs/final-4models -x '*/sand
 | `summary.json` | The numbers behind the report. |
 | `attempts.jsonl` | One record per attempt with **everything** above merged (attempt, details, result, indicators, every call and tool run). Start new reports here. |
 | `attempts_full.csv` | The same flattened for spreadsheets: one row per attempt, one column per field (`details.tokens_cached`, `result.existing_tests.broken`, ...). |
+| `offline/` | Varsha's standalone report (`report.html`, `report.md`, `results.csv`, `summary.json`): outcomes, cost coverage, paired savings, limitations, data warnings. The same sections are in the main report. |
 
 Rebuild the report folder at any time, without running anything again:
 `python -m reporter runs/<name>/config.yaml` (or `runs/<name>/config.ui.yaml`).

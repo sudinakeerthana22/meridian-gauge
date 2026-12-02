@@ -1,0 +1,5 @@
+{
+  "task_id": "demo-dropped",
+  "status": "dropped",
+  "drop_reason": "Synthetic example: acceptance tests failed to load at starting commit."
+}
