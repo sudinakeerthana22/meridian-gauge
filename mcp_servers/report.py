@@ -3,7 +3,8 @@ the run folder; nothing leaves this machine (the charts are drawn as SVG in the 
 
 Tools
     run_summary()                 per model: solved, cost, time, steps, tokens; per task: who solved it
-    write_report(summary_text)    report/report.md, report/report.html (charts), report/results.csv
+    write_report(summary_text)    report/report.md, report/report.html (charts), report/results.csv,
+                                  report/console.html (the interactive console, ui/)
 
 Run by LiteLLM:  python -m mcp_servers.report   (stdio)
 """
@@ -162,7 +163,7 @@ th{{background:#f4f4f6}} .solved{{background:#e3f4e6}} .not-solved{{background:#
 """
 
 
-def write(run: Path, summary_text: str = "") -> dict:
+def write(run: Path, summary_text: str = "", cfg: dict | None = None) -> dict:
     rows = collect(run)
     if not rows:
         raise ToolError(f"no results yet in {run} (run the orchestrator first)")
@@ -177,8 +178,12 @@ def write(run: Path, summary_text: str = "") -> dict:
         w.writeheader()
         w.writerows(rows)
     (out / "summary.json").write_text(json.dumps(s, indent=1) + "\n")
-    return {"report_md": str(out / "report.md"), "report_html": str(out / "report.html"),
-            "results_csv": str(out / "results.csv"), "attempts": len(rows)}
+    files = {"report_md": str(out / "report.md"), "report_html": str(out / "report.html"),
+             "results_csv": str(out / "results.csv"), "attempts": len(rows)}
+    if cfg is not None:  # the interactive console (ui/), from the same run folder
+        from ui.build_console import build
+        files["console_html"] = build(cfg, [run], out / "console.html")["console_html"]
+    return files
 
 
 # ---------- tools ----------
@@ -192,9 +197,10 @@ def run_summary(run_folder: str = "") -> dict:
 
 @mcp.tool()
 def write_report(summary_text: str = "", run_folder: str = "") -> dict:
-    """Write report/report.md, report/report.html (with charts) and report/results.csv in the run
-    folder. summary_text: an optional short written summary to put at the top."""
-    return write(run_dir(load_config(), run_folder), summary_text[:4000])
+    """Write report/report.md, report/report.html (with charts), report/results.csv and
+    report/console.html (the interactive console) in the run folder. summary_text: an optional short written summary to put at the top."""
+    cfg = load_config()
+    return write(run_dir(cfg, run_folder), summary_text[:4000], cfg)
 
 
 if __name__ == "__main__":

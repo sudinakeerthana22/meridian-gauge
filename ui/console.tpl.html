@@ -1,0 +1,819 @@
+<title>Meridian Gauge Console</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Schibsted+Grotesk:wght@600;700&display=swap">
+<style>
+/* Layout: a three-pane console. Step rail (left), the working panel (centre), the run plan (right).
+   Below 1180px the plan moves under the panel; below 760px the steps become a scrolling tab strip. */
+:root{
+  --bg:#edf0f4; --panel:#fbfcfd; --sunk:#f3f5f8; --ink:#121a24; --ink-2:#4c5866; --ink-3:#768190;
+  --line:#d7dde5; --line-2:#e6eaef;
+  --accent:#3a3cc0; --accent-ink:#ffffff; --accent-soft:#e5e6fb;
+  --good:#0b850b; --good-soft:#e2f3e2; --bad:#c03030; --bad-soft:#fbe6e6; --warn:#9a6200; --warn-soft:#fbefd4;
+  --s1:#2a78d6; --s2:#eb6834; --s3:#1baf7a; --s4:#eda100; --s5:#e87ba4; --s6:#7d5cd6; --s7:#1f9db0; --s8:#8a6d3b;
+  --code-bg:#151c26; --code-ink:#dbe3ec; --code-dim:#8794a3;
+  --shadow:0 1px 2px rgba(18,26,36,.06),0 4px 16px rgba(18,26,36,.05);
+  --f-display:"Schibsted Grotesk","Helvetica Neue",Arial,sans-serif;
+  --f-body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --f-mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#0e1217; --panel:#161a20; --sunk:#12161b; --ink:#e7ecf1; --ink-2:#a8b2be; --ink-3:#7b8693;
+  --line:#2b323b; --line-2:#21272f;
+  --accent:#8e90f3; --accent-ink:#0e1217; --accent-soft:#25274b;
+  --good:#46c046; --good-soft:#15301a; --bad:#ee6b6b; --bad-soft:#3b1c1f; --warn:#e2a53c; --warn-soft:#382b13;
+  --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500; --s5:#d55181; --s6:#9b80ea; --s7:#2bb3c7; --s8:#b08f58;
+  --code-bg:#0a0d11; --code-ink:#d5dde6; --code-dim:#7d8996;
+  --shadow:0 1px 2px rgba(0,0,0,.3); color-scheme:dark;
+}}
+:root[data-theme="dark"]{
+  --bg:#0e1217; --panel:#161a20; --sunk:#12161b; --ink:#e7ecf1; --ink-2:#a8b2be; --ink-3:#7b8693;
+  --line:#2b323b; --line-2:#21272f;
+  --accent:#8e90f3; --accent-ink:#0e1217; --accent-soft:#25274b;
+  --good:#46c046; --good-soft:#15301a; --bad:#ee6b6b; --bad-soft:#3b1c1f; --warn:#e2a53c; --warn-soft:#382b13;
+  --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500; --s5:#d55181; --s6:#9b80ea; --s7:#2bb3c7; --s8:#b08f58;
+  --code-bg:#0a0d11; --code-ink:#d5dde6; --code-dim:#7d8996;
+  --shadow:0 1px 2px rgba(0,0,0,.3); color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{background:var(--bg)}
+body{color:var(--ink);font:14px/1.5 var(--f-body);-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit}
+h1,h2,h3{font-family:var(--f-display);margin:0;text-wrap:balance;letter-spacing:-.01em}
+h2{font-size:22px;line-height:1.2}
+h3{font-size:15px;line-height:1.3}
+.mono{font-family:var(--f-mono);font-size:12.5px}
+.num{font-variant-numeric:tabular-nums}
+.muted{color:var(--ink-2)}
+.dim{color:var(--ink-3)}
+.eyebrow{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* top bar */
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--panel)}
+.top{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--panel);border-bottom:1px solid var(--line);
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:10px;
+  display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:10px;font-family:var(--f-display);font-weight:700;font-size:16px}
+.brand svg{flex:none}
+.crumb{display:flex;align-items:center;gap:8px;color:var(--ink-2);min-width:0;flex-wrap:wrap}
+.crumb .sep{color:var(--ink-3)}
+.top .spacer{flex:1}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:500;border:1px solid var(--line);background:var(--sunk);white-space:nowrap}
+.pill .dot{width:7px;height:7px;border-radius:50%;background:var(--ink-3)}
+.pill.live .dot{background:var(--accent);animation:pulse 1.2s infinite}
+.pill.ok{background:var(--good-soft);border-color:transparent;color:var(--good)} .pill.ok .dot{background:var(--good)}
+@keyframes pulse{50%{opacity:.3}}
+
+/* shell */
+.shell{display:grid;grid-template-columns:212px minmax(0,1fr) 300px;gap:20px;align-items:start;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:20px 40px;max-width:1480px;margin:0 auto}
+.steps{position:sticky;top:calc(env(safe-area-inset-top,0px) + 72px);display:flex;flex-direction:column;gap:2px}
+.step{display:grid;grid-template-columns:26px 1fr;gap:10px;align-items:center;text-align:left;border:0;background:none;padding:9px 10px;border-radius:8px;cursor:pointer;color:var(--ink-2)}
+.step:hover{background:var(--panel)}
+.step .n{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:600;border:1.5px solid var(--line);background:var(--panel);font-variant-numeric:tabular-nums}
+.step .t{font-weight:500;color:var(--ink);line-height:1.2}
+.step .s{display:block;font-size:12px;color:var(--ink-3);font-weight:400;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.step.done .n{background:var(--ink);border-color:var(--ink);color:var(--panel)}
+.step.on{background:var(--panel);box-shadow:var(--shadow)}
+.step.on .n{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.steps-note{margin-top:14px;padding:10px;font-size:12px;color:var(--ink-3);border-top:1px solid var(--line)}
+
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);min-width:0}
+.panel-head{padding:20px 22px 16px;border-bottom:1px solid var(--line-2);display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap}
+.panel-head>div{min-width:0;flex:1 1 320px}
+.panel-head p{margin:6px 0 0;color:var(--ink-2);max-width:68ch}
+.panel-body{padding:18px 22px 22px;display:flex;flex-direction:column;gap:18px;min-width:0}
+.panel-foot{padding:14px 22px;border-top:1px solid var(--line-2);display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+
+.btn{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--panel);padding:8px 14px;border-radius:8px;cursor:pointer;font-weight:500;white-space:nowrap}
+.btn:hover{border-color:var(--ink-3)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.primary:hover{filter:brightness(1.07)}
+.btn.small{padding:5px 10px;font-size:13px}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.seg{display:inline-flex;max-width:100%;overflow-x:auto;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--sunk)}
+.seg button{white-space:nowrap;border:0;background:none;padding:6px 11px;cursor:pointer;font-size:13px;color:var(--ink-2)}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button.on{background:var(--panel);color:var(--ink);font-weight:600}
+
+/* repository */
+.repo-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+.repo{border:1.5px solid var(--line);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:12px;background:var(--panel);min-width:0}
+.repo.sel{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.repo-top{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+.repo dl{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:0;font-size:13px}
+.repo dt{color:var(--ink-3)} .repo dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.funnel{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;border-radius:8px;overflow:hidden}
+.funnel div{background:var(--sunk);padding:10px 12px;min-width:0}
+.funnel b{display:block;font-family:var(--f-display);font-size:22px;font-variant-numeric:tabular-nums}
+.funnel span{font-size:12px;color:var(--ink-2);line-height:1.3;display:block}
+.funnel div:last-child{background:var(--accent-soft)}
+.field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.field label{font-weight:500;font-size:13px}
+.field .help{font-size:12px;color:var(--ink-3)}
+.input{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--panel);width:100%;min-width:0}
+.input:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.inline-note{font-size:13px;padding:10px 12px;border-radius:8px;background:var(--sunk);color:var(--ink-2)}
+.excl{display:flex;flex-direction:column;gap:8px}
+.excl div{display:grid;grid-template-columns:auto 1fr;gap:10px;font-size:13px;color:var(--ink-2)}
+
+/* tasks */
+.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.toolbar .input{width:220px;flex:1 1 180px}
+.tbl-wrap{overflow-x:auto;border:1px solid var(--line-2);border-radius:10px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-3);font-weight:600;text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);background:var(--sunk);white-space:nowrap;position:sticky;top:0}
+td{padding:7px 10px;border-bottom:1px solid var(--line-2);vertical-align:middle}
+tr:last-child td{border-bottom:0}
+td.r,th.r{text-align:right}
+.tasks tr{cursor:pointer}
+.tasks tr:hover td{background:var(--sunk)}
+.tasks tr.off td{color:var(--ink-3)}
+.tasks .title{max-width:46ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cb{width:16px;height:16px;accent-color:var(--accent);cursor:pointer}
+.tag{display:inline-block;font-size:11px;font-weight:600;padding:1px 6px;border-radius:4px;background:var(--accent-soft);color:var(--accent);letter-spacing:.02em}
+.solvedby{display:inline-flex;gap:2px;vertical-align:middle}
+.solvedby i{width:8px;height:8px;border-radius:2px;background:var(--line)}
+.solvedby i.y{background:var(--good)}
+
+/* models */
+.mgroup{display:flex;flex-direction:column;gap:10px}
+.mgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.model{position:relative;border:1.5px solid var(--line);border-radius:10px;padding:14px 14px 12px;display:flex;flex-direction:column;gap:10px;cursor:pointer;background:var(--panel);text-align:left;min-width:0}
+.model:hover{border-color:var(--ink-3)}
+.model.sel{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.model.dis{cursor:not-allowed;opacity:.6;border-style:dashed}
+.model .row{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.model .nm{display:flex;align-items:center;gap:8px;font-weight:600;min-width:0}
+.sw{width:10px;height:10px;border-radius:3px;flex:none}
+.model .id{font-family:var(--f-mono);font-size:11.5px;color:var(--ink-3);overflow-wrap:anywhere}
+.model .facts{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;font-size:12.5px}
+.model .facts span{color:var(--ink-3);display:block;font-size:11px}
+.check{width:20px;height:20px;border-radius:6px;border:1.5px solid var(--line);display:grid;place-items:center;flex:none}
+.model.sel .check{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+
+/* config */
+.cfg{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px 18px}
+.cfg-sec{display:flex;flex-direction:column;gap:12px}
+.locked{display:flex;flex-direction:column;gap:8px}
+.locked div{display:grid;grid-template-columns:18px 1fr;gap:8px;font-size:13px;color:var(--ink-2)}
+.locked svg{margin-top:3px}
+.toggle{display:flex;gap:10px;align-items:flex-start;font-size:13px;cursor:pointer}
+.toggle input{margin-top:3px}
+pre.code{margin:0;background:var(--code-bg);color:var(--code-ink);border-radius:10px;padding:14px 16px;overflow-x:auto;font:12.5px/1.6 var(--f-mono)}
+pre.code .cm{color:var(--code-dim)}
+.code-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.warnbox{font-size:13px;padding:10px 12px;border-radius:8px;background:var(--warn-soft);color:var(--ink);display:grid;grid-template-columns:18px 1fr;gap:8px}
+.warnbox svg{color:var(--warn);margin-top:2px}
+
+/* run */
+.runbar{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;border-radius:10px;overflow:hidden}
+.runbar div{background:var(--sunk);padding:12px 14px;min-width:0}
+.runbar b{display:block;font-family:var(--f-display);font-size:24px;font-variant-numeric:tabular-nums;line-height:1.15}
+.runbar span{font-size:12px;color:var(--ink-2)}
+.progress{height:6px;border-radius:3px;background:var(--line-2);overflow:hidden}
+.progress i{display:block;height:100%;background:var(--accent);border-radius:3px;transition:width .15s linear}
+.run-grid{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:18px;align-items:start}
+.mx{overflow-x:auto;border:1px solid var(--line-2);border-radius:10px}
+.mx table td{padding:3px 4px;border-bottom:0}
+.mx table th{position:static}
+.mx td.tid{padding-left:10px;padding-right:10px;white-space:nowrap}
+.mx th.mh{text-align:center;padding:8px 4px;min-width:58px;letter-spacing:.03em}
+.mx th.mh .sw{display:inline-block;margin-right:5px;vertical-align:-1px}
+.c{height:24px;border-radius:5px;display:grid;place-items:center;font:500 11.5px var(--f-mono);font-variant-numeric:tabular-nums;position:relative;overflow:hidden;min-width:50px;white-space:nowrap}
+.c.q{border:1px dashed var(--line);color:transparent}
+.c.r{background:var(--accent-soft);color:var(--accent)}
+.c.r::before{content:"";position:absolute;inset:0 auto 0 0;width:var(--p,0%);background:var(--accent);opacity:.22}
+.c.p{background:var(--good-soft);color:var(--good)}
+.c.f{background:var(--bad-soft);color:var(--bad)}
+.c.u{background:repeating-linear-gradient(135deg,var(--sunk) 0 4px,var(--line-2) 4px 8px);color:var(--ink-3)}
+.c.x{color:var(--ink-3)}
+.log{display:flex;flex-direction:column;border:1px solid var(--line-2);border-radius:10px;overflow:hidden;min-width:0}
+.log h3{padding:10px 12px;border-bottom:1px solid var(--line-2);font-size:13px}
+.log ol{list-style:none;margin:0;padding:0;max-height:520px;overflow:auto}
+.log li{padding:8px 12px;border-bottom:1px solid var(--line-2);font-size:12.5px;display:grid;grid-template-columns:16px 1fr;gap:8px}
+.log li:last-child{border-bottom:0}
+.log .ic{font-weight:700}
+.log .ic.p{color:var(--good)} .log .ic.f{color:var(--bad)} .log .ic.u{color:var(--ink-3)}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--ink-2);align-items:center}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend .c{min-width:28px;height:16px;font-size:10px}
+
+/* plan rail */
+.plan{position:sticky;top:calc(env(safe-area-inset-top,0px) + 72px);display:flex;flex-direction:column;gap:14px}
+.plan .panel-body{gap:14px;padding:16px 18px 18px}
+.kv{display:grid;grid-template-columns:1fr auto;gap:7px 10px;font-size:13px}
+.kv dt{color:var(--ink-2)} .kv dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;font-weight:500}
+.est{border-top:1px solid var(--line-2);padding-top:12px;display:flex;flex-direction:column;gap:8px}
+.est-row{display:grid;grid-template-columns:10px 1fr auto auto;gap:8px;align-items:center;font-size:12.5px}
+.est-row .v{font-variant-numeric:tabular-nums;text-align:right;color:var(--ink-2);min-width:48px}
+.big{font-family:var(--f-display);font-size:26px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.1}
+
+/* report */
+.rep-head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:flex-start}
+.headline{font-family:var(--f-display);font-size:20px;line-height:1.35;font-weight:600;max-width:60ch;text-wrap:pretty;margin:0}
+.tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.tile{border:1px solid var(--line-2);border-radius:10px;padding:12px 14px;min-width:0}
+.tile b{display:block;font-family:var(--f-display);font-size:26px;font-variant-numeric:tabular-nums;line-height:1.15}
+.tile span{font-size:12px;color:var(--ink-2)}
+.charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.chart{border:1px solid var(--line-2);border-radius:10px;padding:14px 14px 10px;min-width:0;display:flex;flex-direction:column;gap:4px}
+.chart.wide{grid-column:1/-1}
+.chart p{margin:0 0 6px;font-size:12.5px;color:var(--ink-2)}
+.chart svg{display:block;width:100%;overflow:visible}
+.chart svg text{fill:var(--ink-2);font:11.5px var(--f-body)}
+.chart svg text.v{fill:var(--ink);font-weight:500;font-variant-numeric:tabular-nums}
+.chart svg text.lab{fill:var(--ink);font-weight:500}
+.chart svg .grid{stroke:var(--line-2);stroke-width:1}
+.chart svg .axis{stroke:var(--line);stroke-width:1}
+.findings{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;max-width:80ch}
+.findings li::marker{color:var(--ink-3)}
+.heat td.h{text-align:center;font-variant-numeric:tabular-nums;font-weight:500}
+.empty{padding:48px 24px;text-align:center;display:flex;flex-direction:column;gap:12px;align-items:center}
+.empty p{margin:0;color:var(--ink-2);max-width:52ch}
+.note{font-size:12px;color:var(--ink-3);max-width:90ch;margin:0}
+.sum-tbl td:first-child{white-space:nowrap}
+
+.tip{position:fixed;z-index:50;pointer-events:none;background:var(--ink);color:var(--panel);padding:8px 10px;border-radius:8px;font-size:12.5px;max-width:300px;box-shadow:0 6px 24px rgba(0,0,0,.25);line-height:1.45}
+.tip b{font-weight:600}
+.toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--panel);padding:9px 14px;border-radius:8px;font-size:13px;z-index:60}
+
+@media (max-width:1180px){
+  .shell{grid-template-columns:200px minmax(0,1fr)}
+  .plan{grid-column:2;position:static}
+  .run-grid{grid-template-columns:minmax(0,1fr)}
+}
+@media (max-width:760px){
+  .shell{grid-template-columns:minmax(0,1fr);gap:14px;padding-block:12px 32px}
+  .steps{position:static;flex-direction:row;overflow-x:auto;gap:4px;margin:0 -4px;padding:2px 4px}
+  .step{grid-template-columns:22px auto;gap:6px;padding:7px 10px 7px 7px;flex:none}
+  .step .n{width:22px;height:22px;font-size:11px}
+  .step .s,.steps-note{display:none}
+  .plan{grid-column:1}
+  .charts{grid-template-columns:minmax(0,1fr)}
+  .tiles,.runbar,.funnel{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .panel-head,.panel-body,.panel-foot{padding-left:16px;padding-right:16px}
+  .crumb{display:none}
+}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+
+<header class="top">
+  <div class="brand">
+    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="11.5" fill="none" stroke="var(--ink)" stroke-width="1.6"/><path d="M13 1.5v23" stroke="var(--ink)" stroke-width="1.2" stroke-dasharray="2 2"/><path d="M5 17a9 9 0 0 1 16 0" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round"/><path d="M13 17l4.5-6" stroke="var(--ink)" stroke-width="1.8" stroke-linecap="round"/><circle cx="13" cy="17" r="1.8" fill="var(--ink)"/></svg>
+    Meridian Gauge
+  </div>
+  <div class="crumb"><span class="sep">/</span><span class="mono" id="crumbRepo">pydata/xarray</span><span class="sep">/</span><span class="mono" id="crumbRun"></span></div>
+  <div class="spacer"></div>
+  <span class="pill" id="statusPill"><span class="dot"></span><span>Draft</span></span>
+</header>
+
+<div class="shell">
+  <nav class="steps" id="steps" aria-label="Run setup steps"></nav>
+  <main class="panel" id="main" aria-live="polite"></main>
+  <aside class="plan" id="plan"></aside>
+</div>
+<div class="tip" id="tip" hidden></div>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+const DATA = __DATA__;
+const FUNNEL = DATA.funnel;
+const EXCLUDED = DATA.excluded;
+const MODELS = DATA.models;
+const REPO = DATA.repo;
+const MK = Object.fromEntries(MODELS.map(m=>[m.key,m]));
+const TASKS = DATA.tasks;
+const TK = Object.fromEntries(TASKS.map(t=>[t.id,t]));
+const ORDER = TASKS.map(t=>t.id);
+const STEPS = [
+  {id:"repo", t:"Repository"}, {id:"tasks", t:"Tasks"}, {id:"models", t:"Models"},
+  {id:"config", t:"Configuration"}, {id:"run", t:"Run"}, {id:"report", t:"Report"}
+];
+const HAS = t=>MODELS.some(m=>DATA.cells[m.key]?.[t]);
+const REC = {steps:DATA.limits.steps, minutes:DATA.limits.minutes, cap:DATA.limits.cap};
+
+const S = {
+  step:"repo", repo:"xarray", query:"",
+  tasks:new Set(ORDER.some(HAS)?ORDER.filter(HAS):ORDER), models:new Set(MODELS.filter(m=>!m.disabled).map(m=>m.key)),
+  cfg:{...REC, run:DATA.run},
+  run:{state:"idle", t:0, end:0, speed:600, plan:null, last:0, seen:new Set(), log:[], snapshot:null},
+};
+
+/* ---------- helpers ---------- */
+const $ = s=>document.querySelector(s);
+const esc = s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const col = v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const usd = x=> x==null?"—": x===0?"$0": x<0.1?"$"+x.toFixed(3): x<100?"$"+x.toFixed(2):"$"+Math.round(x).toLocaleString();
+const tok = x=> x>=1e6?(x/1e6).toFixed(2)+"M": x>=1e3?Math.round(x/1e3)+"k": String(Math.round(x));
+const dur = s=>{ s=Math.round(s); const h=Math.floor(s/3600), m=Math.floor(s%3600/60); return h? `${h}h ${String(m).padStart(2,"0")}m` : m? `${m}m ${String(s%60).padStart(2,"0")}s` : `${s}s`; };
+const mins = s=>(s/60).toFixed(1)+" min";
+const cell = (m,t)=>DATA.cells[m]?.[t];
+const selTasks = ()=>ORDER.filter(t=>S.tasks.has(t));
+const selModels = ()=>MODELS.filter(m=>S.models.has(m.key)).map(m=>m.key);
+const solvedBy = t=>MODELS.filter(m=>!m.disabled && cell(m.key,t)?.s==="passed").length;
+function toast(msg){ const el=$("#toast"); el.textContent=msg; el.hidden=false; clearTimeout(toast.t); toast.t=setTimeout(()=>el.hidden=true,2600); }
+function copy(text, label){
+  const ok=()=>toast(label||"Copied");
+  try{ navigator.clipboard.writeText(text).then(ok,()=>fallback()); }catch(e){ fallback(); }
+  function fallback(){ const ta=document.createElement("textarea"); ta.value=text; document.body.appendChild(ta); ta.select(); try{document.execCommand("copy"); ok();}catch(e){toast("Select the text and copy it manually");} ta.remove(); }
+}
+const ICON = {
+  lock:'<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>',
+  warn:'<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8l6.5 12H1.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.5v3.5M8 11.8v.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  tick:'<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.2l2.3 2.3 4.7-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  copy:'<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M11 3.5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>',
+  play:'<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1.8v8.4L10 6z" fill="currentColor"/></svg>'
+};
+
+/* ---------- metrics ---------- */
+function metrics(m, tasks){
+  const cs = tasks.map(t=>cell(m,t)).filter(Boolean);
+  const g = cs.filter(c=>c.s!=="unscored");
+  const n=g.length, solved=g.filter(c=>c.s==="passed").length;
+  const sum = f=>g.reduce((a,c)=>a+(c[f]||0),0);
+  const cats={}; g.filter(c=>c.s!=="passed").forEach(c=>{const k=c.c||"other"; cats[k]=(cats[k]||0)+1;});
+  const stops={}; g.forEach(c=>{stops[c.end]=(stops[c.end]||0)+1;});
+  return {m, n, unscored:cs.length-n, solved, rate:n?solved/n:0, cost:sum("usd"), cpa:n?sum("usd")/n:0,
+    cps:solved?sum("usd")/solved:null, sec:n?sum("sec")/n:0, secTotal:sum("sec"), ti:n?sum("ti")/n:0, to:n?sum("to")/n:0, steps:n?sum("steps")/n:0, cats, stops};
+}
+
+/* ---------- schedule (replay) ---------- */
+function schedule(){
+  const plan={}, per={}; let clock=0;
+  for(const t of selTasks()) for(const m of selModels()){
+    const c=cell(m,t); if(!c) continue;
+    const d = c.s==="unscored" ? 600 : Math.max(30,c.sec||60);
+    plan[m+"|"+t]={st:clock,en:clock+d,m,t}; clock+=d; per[m]=(per[m]||0)+d;
+  }
+  return {plan,end:clock,per};
+}
+function estimate(){
+  const sc=schedule(), rows=selModels().map(m=>{
+    const mm=MK[m]; let cost=0;
+    for(const t of selTasks()){ const c=cell(m,t); if(c && c.s!=="unscored") cost+= mm.group==="self"?0:Math.min(c.usd, mm.group==="api"?S.cfg.cap:Infinity); }
+    return {m, cost, time:sc.per[m]||0};
+  });
+  return {rows, cost:rows.reduce((a,r)=>a+r.cost,0), time:sc.end, attempts:Object.keys(sc.plan).length};
+}
+
+/* ---------- invalidate run on selection change ---------- */
+function selectionChanged(){
+  if(S.run.state!=="idle"){ stopLoop(); S.run={...S.run,state:"idle",t:0,plan:null,seen:new Set(),log:[],snapshot:null}; }
+}
+
+/* ---------- rendering: shell ---------- */
+function stepSub(id){
+  const nT=S.tasks.size, nM=S.models.size;
+  return {repo:`${REPO.name} · ${TASKS.length} tasks`, tasks:`${nT} of ${TASKS.length} selected`, models:`${nM} selected`,
+    config:`${S.cfg.steps} steps · ${S.cfg.minutes} min · $${S.cfg.cap.toFixed(2)} cap`,
+    run: S.run.state==="done"?"Finished":S.run.state==="running"||S.run.state==="paused"?`${Math.round(100*Math.min(1,S.run.t/S.run.end))}% complete`:"Not started",
+    report: S.run.state==="done"?"Ready":"Waits for the run"}[id];
+}
+function stepDone(id){
+  return {repo:true, tasks:S.tasks.size>0, models:S.models.size>0, config:true, run:S.run.state==="done", report:false}[id] && S.step!==id;
+}
+function renderSteps(){
+  $("#steps").innerHTML = STEPS.map((s,i)=>`<button class="step ${S.step===s.id?"on":""} ${stepDone(s.id)?"done":""}" data-go="${s.id}" ${S.step===s.id?'aria-current="step"':""}>
+    <span class="n">${stepDone(s.id)?ICON.tick:i+1}</span><span><span class="t">${s.t}</span><span class="s">${esc(stepSub(s.id))}</span></span></button>`).join("")
+    + `<div class="steps-note">Every attempt runs in a Docker sandbox with no network. Hidden tests are never shown to the model.</div>`;
+  $("#crumbRun").textContent = S.cfg.run; $("#crumbRepo").textContent = REPO.name;
+  const p=$("#statusPill"), st=S.run.state;
+  p.className="pill"+(st==="running"?" live":st==="done"?" ok":"");
+  p.lastElementChild.textContent = st==="running"?"Running":st==="paused"?"Paused":st==="done"?"Report ready":"Draft";
+}
+function renderPlan(){
+  const e=estimate(), st=S.run.state;
+  const cta = st==="done" ? `<button class="btn primary" data-go="report">Open report</button>`
+    : st==="running"||st==="paused" ? `<button class="btn" data-go="run">View progress</button>`
+    : `<button class="btn primary" id="startBtn" ${e.attempts?"":"disabled"}>${ICON.play} Start run</button>`;
+  $("#plan").innerHTML = `<section class="panel"><div class="panel-body">
+    <div><div class="eyebrow">Run plan</div><div class="mono" style="margin-top:4px;overflow-wrap:anywhere">${esc(S.cfg.run)}</div></div>
+    <dl class="kv"><dt>Repository</dt><dd>${esc(REPO.name)}</dd><dt>Tasks</dt><dd>${S.tasks.size}</dd><dt>Models</dt><dd>${S.models.size}</dd>
+      <dt>Attempts</dt><dd>${e.attempts}</dd><dt>Order</dt><dd>one attempt at a time</dd></dl>
+    <div class="est">
+      <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-end">
+        <div><div class="eyebrow">Token spend</div><div class="big">${usd(e.cost)}</div></div>
+        <div style="text-align:right"><div class="eyebrow">Wall time</div><div class="big">${dur(e.time)}</div></div>
+      </div>
+      ${e.rows.map(r=>`<div class="est-row"><span class="sw" style="background:var(${MK[r.m].color})"></span><span>${esc(r.m)}</span><span class="v">${MK[r.m].group==="self"?"free":usd(r.cost)}</span><span class="v">${dur(r.time)}</span></div>`).join("")}
+      <p class="note">From the recorded attempts on these tasks. Free models cost no tokens.</p>
+    </div>
+    ${cta}
+  </div></section>`;
+  const b=$("#startBtn"); if(b) b.onclick=()=>{ go("run"); startRun(); };
+}
+
+/* ---------- step: repository ---------- */
+function viewRepo(){
+  return `<div class="panel-head"><div><div class="eyebrow">Step 1</div><h2>Choose a repository</h2>
+    <p>Gauge builds its tasks from real merged pull requests: the commit's own tests become the hidden answer key, and the model starts from the commit before.</p></div></div>
+  <div class="panel-body">
+    <div class="repo-grid">
+      <div class="repo sel">
+        <div class="repo-top"><div><h3 class="mono" style="font-size:15px">${esc(REPO.name)}</h3><div class="muted" style="font-size:13px">Tasks from AI-assisted merged pull requests</div></div><span class="pill ok"><span class="dot"></span>Ready</span></div>
+        <dl><dt>Sandbox image</dt><dd class="mono">${esc(REPO.image)}</dd><dt>Network</dt><dd>${esc(REPO.network)}</dd>
+          <dt>Task folder</dt><dd class="mono">tasks/${esc(REPO.local)}</dd><dt>Gateway</dt><dd>${esc(REPO.gateway)}</dd>
+          <dt>Results</dt><dd class="mono">${REPO.runs.map(esc).join("<br>")}</dd></dl>
+      </div>
+      <form class="repo" id="addRepo" style="border-style:dashed">
+        <div><h3>Add a repository</h3><div class="muted" style="font-size:13px">Mine new tasks from another project</div></div>
+        <div class="field"><label for="repoUrl">Git URL</label><input class="input mono" id="repoUrl" placeholder="https://github.com/org/project" autocomplete="off"></div>
+        <button class="btn" type="submit">Mine tasks</button>
+        <div class="inline-note" id="addRepoMsg" hidden></div>
+      </form>
+    </div>
+    <div><div class="eyebrow" style="margin-bottom:8px">How the task pool was built</div>
+      <div class="funnel">
+        <div><b>${FUNNEL.candidates}</b><span>AI-assisted commits with tests found</span></div>
+        <div><b>${FUNNEL.tasks}</b><span>picked as tasks</span></div>
+        <div><b>${FUNNEL.keyed}</b><span>answer key built and usable</span></div>
+        <div><b>${FUNNEL.attempted}</b><span>attempted in these runs</span></div>
+      </div></div>
+    <div><div class="eyebrow" style="margin-bottom:8px">Not usable (${EXCLUDED.length})</div>
+      <div class="excl">${EXCLUDED.length?EXCLUDED.map(([id,why])=>`<div><span class="mono">${id}</span><span>${esc(why)}</span></div>`).join(""):'<div><span></span><span>None: every task with an answer key is usable.</span></div>'}</div></div>
+  </div>
+  <div class="panel-foot"><span class="dim" style="align-self:center;font-size:13px">Validation: the reference fix passes and the unchanged code fails, for every admitted task.</span><button class="btn primary" data-go="tasks">Next: tasks</button></div>`;
+}
+function bindRepo(){
+  $("#addRepo").onsubmit=e=>{ e.preventDefault(); const m=$("#addRepoMsg"); m.hidden=false;
+    m.textContent="To add a repository: run the commit finder (task_builder) on it, add its task folders under tasks/, build a sandbox image, then run the pipeline. This console shows the repository the run folders were made for."; };
+}
+
+/* ---------- step: tasks ---------- */
+const PRESETS = [
+  {id:"all", t:"All "+TASKS.length, f:()=>true},
+  {id:"done", t:"With results", f:t=>MODELS.some(m=>cell(m.key,t))},
+  {id:"solved", t:"Solved by ≥1", f:t=>solvedBy(t)>0},
+  {id:"none", t:"Solved by none", f:t=>solvedBy(t)===0},
+];
+function viewTasks(){
+  const q=S.query.toLowerCase();
+  const rows=ORDER.filter(t=>!q||t.includes(q)||TK[t].title.toLowerCase().includes(q));
+  const preset=PRESETS.find(p=>{const want=ORDER.filter(p.f); return want.length===S.tasks.size && want.every(t=>S.tasks.has(t));});
+  const order=MODELS.filter(m=>!m.disabled);
+  return `<div class="panel-head"><div><div class="eyebrow">Step 2</div><h2>Pick the tasks</h2>
+    <p>Each task is one merged change. The model gets the task text (task.md) only; the hidden tests decide pass or fail.</p></div></div>
+  <div class="panel-body">
+    <div class="toolbar">
+      <div class="seg" role="group" aria-label="Presets">${PRESETS.map(p=>`<button data-preset="${p.id}" class="${preset?.id===p.id?"on":""}">${p.t}</button>`).join("")}</div>
+      <input class="input" id="taskQuery" type="search" placeholder="Search id or title" value="${esc(S.query)}" autocomplete="off">
+      <span class="dim num" style="font-size:13px">${S.tasks.size} selected</span>
+    </div>
+    <div class="tbl-wrap"><table class="tasks">
+      <thead><tr><th style="width:34px"><input type="checkbox" class="cb" id="allBox" aria-label="Select all" ${S.tasks.size===TASKS.length?"checked":""}></th><th>Task</th><th>Change</th><th>Merged</th><th class="r">Hidden tests</th><th class="r">Regression tests</th><th class="r">Files</th><th>Last run</th></tr></thead>
+      <tbody>${rows.map(t=>{const x=TK[t], on=S.tasks.has(t); return `<tr data-task="${t}" class="${on?"":"off"}">
+        <td><input type="checkbox" class="cb" ${on?"checked":""} aria-label="Select ${t}" tabindex="-1"></td>
+        <td class="mono">${t}${x.usable===false?' <span class="tag">not usable</span>':""}</td>
+        <td><div class="title" title="${esc(x.title)}">${esc(x.title)}</div></td>
+        <td class="num dim">${esc(x.date)}</td>
+        <td class="r num">${x.f2p}</td><td class="r num dim">${x.p2p.toLocaleString()}</td><td class="r num dim">${x.files}</td>
+        <td><span class="solvedby" title="${solvedBy(t)} of ${order.length} models solved it">${order.map(m=>`<i class="${cell(m.key,t)?.s==="passed"?"y":""}"></i>`).join("")}</span> <span class="dim num" style="font-size:12px">${solvedBy(t)}/${order.length}</span></td></tr>`;}).join("")}</tbody>
+    </table></div>
+    <p class="note">Last run: one square per model, in the order ${order.map(m=>esc(m.key)).join(", ")}. Green means the model passed; grey, failed or not run.</p>
+  </div>
+  <div class="panel-foot"><button class="btn" data-go="repo">Back</button><button class="btn primary" data-go="models" ${S.tasks.size?"":"disabled"}>Next: models</button></div>`;
+}
+function bindTasks(){
+  document.querySelectorAll("[data-preset]").forEach(b=>b.onclick=()=>{const p=PRESETS.find(x=>x.id===b.dataset.preset); S.tasks=new Set(ORDER.filter(p.f)); selectionChanged(); render();});
+  document.querySelectorAll("tr[data-task]").forEach(r=>r.onclick=()=>{const t=r.dataset.task; S.tasks.has(t)?S.tasks.delete(t):S.tasks.add(t); selectionChanged(); render();});
+  $("#allBox").onclick=e=>{e.stopPropagation(); S.tasks = S.tasks.size===TASKS.length? new Set(): new Set(ORDER); selectionChanged(); render();};
+  const q=$("#taskQuery"); q.oninput=()=>{S.query=q.value; const pos=q.selectionStart; render(); const n=$("#taskQuery"); n.focus(); n.setSelectionRange(pos,pos);};
+}
+
+/* ---------- step: models ---------- */
+function modelCard(m){
+  const sel=S.models.has(m.key), all=metrics(m.key,ORDER);
+  const price = m.price? `$${m.price[0].toFixed(2)} / $${m.price[1].toFixed(2)}` : "$0 tokens";
+  const hist = all.n ? `${all.solved} / ${all.n} solved` : "no results yet";
+  return `<button class="model ${sel?"sel":""} ${m.disabled?"dis":""}" data-model="${esc(m.key)}" ${m.disabled?'aria-disabled="true"':""} aria-pressed="${sel}">
+    <div class="row"><span class="nm">${m.color?`<span class="sw" style="background:var(${m.color})"></span>`:""}${esc(m.key)}</span><span class="check">${sel?ICON.tick:""}</span></div>
+    <div class="id">${esc(m.id)}</div>
+    <div class="facts"><div><span>Where</span>${esc(m.where)}</div><div><span>Price per 1M in / out</span>${price}</div>
+      <div><span>Recorded results</span>${hist}</div><div><span>Sampling</span>${esc(m.sampling)}</div></div>
+    ${m.disabled?`<div class="dim" style="font-size:12px">${esc(m.disabled)}</div>`:""}
+  </button>`;
+}
+function viewModels(){
+  const g=(k,t,d)=>!MODELS.some(m=>m.group===k)?"":`<div class="mgroup"><div><h3>${t}</h3><div class="dim" style="font-size:13px">${d}</div></div><div class="mgrid">${MODELS.filter(m=>m.group===k).map(modelCard).join("")}</div></div>`;
+  return `<div class="panel-head"><div><div class="eyebrow">Step 3</div><h2>Select models</h2>
+    <p>Every model gets the same task text, the same five tools (run, read, write, replace, finish) and the same locked sandbox. Models come from config.yaml and are called through the gateway.</p></div>
+    <div class="seg"><button id="mAll">Select all</button><button id="mFree">Free only</button></div></div>
+  <div class="panel-body">
+    ${g("api","Hosted, paid per token","Called through the LiteLLM gateway at the prices in config.yaml. The cost cap applies.")}
+    ${g("self","Free (no token cost)","Self-hosted models, and the scripted test model that checks the pipeline for $0.")}
+  </div>
+  <div class="panel-foot"><button class="btn" data-go="tasks">Back</button><button class="btn primary" data-go="config" ${S.models.size?"":"disabled"}>Next: configuration</button></div>`;
+}
+function bindModels(){
+  document.querySelectorAll("[data-model]").forEach(b=>b.onclick=()=>{const m=MK[b.dataset.model]; if(m.disabled){toast(m.disabled);return;} S.models.has(m.key)?S.models.delete(m.key):S.models.add(m.key); selectionChanged(); render();});
+  $("#mAll").onclick=()=>{S.models=new Set(MODELS.filter(m=>!m.disabled).map(m=>m.key)); selectionChanged(); render();};
+  $("#mFree").onclick=()=>{S.models=new Set(MODELS.filter(m=>m.group==="self").map(m=>m.key)); selectionChanged(); render();};
+}
+
+/* ---------- step: config ---------- */
+function commands(){
+  const c=S.cfg, ts=selTasks(), ms=selModels();
+  if(!ms.length) return "";
+  return [`<span class="cm"># config.yaml</span>`, esc(`run_dir: runs/${c.run}`), "budgets:",
+    esc(`  max_steps: ${c.steps}`), esc(`  max_minutes: ${c.minutes}`), esc(`  max_cost_usd: ${c.cap}`), "",
+    `<span class="cm"># window 1: the gateway (models + MCP servers)</span>`, "bash scripts/1_gateway.sh", "",
+    `<span class="cm"># window 2: tasks x models, graded through the xarray_sandbox MCP server</span>`,
+    esc("python -m pipeline config.yaml --skip-task-builder \\"),
+    esc(`  --tasks ${ts.join(" ")} \\`), esc(`  --models ${ms.join(" ")}`), "",
+    `<span class="cm"># this console, from the run folder</span>`, esc("python -m ui.build_console config.yaml")].join("\n");
+}
+function diffFromRecorded(){
+  const c=S.cfg, d=[];
+  if(c.steps!==REC.steps) d.push(`max steps ${REC.steps}`);
+  if(c.minutes!==REC.minutes) d.push(`${REC.minutes} min per attempt`);
+  if(c.cap!==REC.cap) d.push(`$${REC.cap.toFixed(2)} cost cap`);
+  return d;
+}
+function viewConfig(){
+  const c=S.cfg, d=diffFromRecorded();
+  const num=(id,label,val,help,attrs)=>`<div class="field"><label for="${id}">${label}</label><input class="input num" id="${id}" type="number" value="${val}" ${attrs}><span class="help">${help}</span></div>`;
+  return `<div class="panel-head"><div><div class="eyebrow">Step 4</div><h2>Configure the run</h2>
+    <p>Limits apply to every attempt. One attempt is one model on one task, from the first prompt to the final patch.</p></div></div>
+  <div class="panel-body">
+    <div class="cfg">
+      <div class="field"><label for="runName">Run name</label><input class="input mono" id="runName" value="${esc(c.run)}" autocomplete="off"><span class="help">Results go to runs/&lt;run&gt;</span></div>
+      ${num("cSteps","Max steps",c.steps,"Tool calls before the attempt stops",'min="5" max="200" step="5"')}
+      ${num("cMin","Time per attempt (min)",c.minutes,"Wall-clock limit per attempt",'min="5" max="180" step="5"')}
+      ${num("cCap","Cost cap per attempt ($)",c.cap.toFixed(2),"Paid models stop when they reach it",'min="0.1" max="20" step="0.25"')}
+    </div>
+    <div><div class="eyebrow" style="margin-bottom:8px">Fixed for a fair comparison</div>
+      <div class="locked">
+        <div>${ICON.lock}<span>Pass rule: every hidden test passes and no regression test that passed before breaks.</span></div>
+        <div>${ICON.lock}<span>Sandbox: <span class="mono">${esc(REPO.image)}</span>, network ${esc(REPO.network)}, graded in a fresh container. The model never sees the hidden tests or the real fix, and has no MCP access.</span></div>
+        <div>${ICON.lock}<span>Cost basis: logged tokens × the prices in config.yaml, the same for every model.</span></div>
+      </div></div>
+    ${d.length?`<div class="warnbox">${ICON.warn}<span>This demo replays the recorded attempts, which used ${d.join(", ")}. The commands below use your settings; the replay and report do not change.</span></div>`:""}
+    <div class="code-head"><div class="eyebrow">Equivalent commands</div><button class="btn small" id="copyCmd">${ICON.copy} Copy</button></div>
+    <pre class="code" id="cmd">${commands()||'<span class="cm"># Select at least one model</span>'}</pre>
+  </div>
+  <div class="panel-foot"><button class="btn" data-go="models">Back</button><button class="btn primary" id="cfgStart">${ICON.play} Start run</button></div>`;
+}
+function bindConfig(){
+  const set=(id,key,parse)=>{const el=$("#"+id); el.onchange=()=>{const v=parse(el.value); if(!Number.isNaN(v)){S.cfg[key]=v;} render();};};
+  set("cSteps","steps",v=>parseInt(v,10)); set("cMin","minutes",v=>parseInt(v,10)); set("cCap","cap",v=>Math.round(parseFloat(v)*100)/100);
+  const rn=$("#runName"); rn.onchange=()=>{S.cfg.run=rn.value.trim().replace(/[^\w.-]+/g,"-")||"xarray-demo"; render();};
+  $("#copyCmd").onclick=()=>copy($("#cmd").textContent,"Commands copied");
+  $("#cfgStart").onclick=()=>{go("run"); startRun();};
+}
+
+/* ---------- step: run (replay) ---------- */
+let raf=null;
+function startRun(){
+  if(!S.tasks.size||!S.models.size){toast("Select tasks and models first"); return;}
+  const sc=schedule();
+  S.run={...S.run,state:"running",t:0,end:sc.end,plan:sc.plan,seen:new Set(),log:[],last:performance.now()};
+  render(); loop();
+}
+function stopLoop(){ if(raf) cancelAnimationFrame(raf); raf=null; }
+function loop(){
+  stopLoop();
+  let lastPaint=0;
+  const tick=now=>{
+    if(S.run.state!=="running"){raf=null;return;}
+    const dt=(now-S.run.last)/1000; S.run.last=now;
+    S.run.t=Math.min(S.run.end, S.run.t+dt*S.run.speed);
+    collect();
+    if(S.run.t>=S.run.end){ finishRun(); return; }
+    if(now-lastPaint>90){ lastPaint=now; paintRun(); }
+    raf=requestAnimationFrame(tick);
+  };
+  raf=requestAnimationFrame(tick);
+}
+function collect(){
+  for(const k in S.run.plan){ const p=S.run.plan[k];
+    if(p.en<=S.run.t && !S.run.seen.has(k)){ S.run.seen.add(k); const c=cell(p.m,p.t); S.run.log.push({...p,c}); } }
+}
+function finishRun(){
+  S.run.t=S.run.end; collect(); S.run.state="done"; stopLoop();
+  S.run.log.sort((a,b)=>a.en-b.en);
+  render(); toast("Run finished. The report is ready.");
+}
+function runStats(){
+  const done=S.run.log, spend=done.reduce((a,x)=>a+(MK[x.m].group==="self"?0:(x.c.usd||0)),0);
+  return {done:done.length, total:Object.keys(S.run.plan||{}).length, passed:done.filter(x=>x.c.s==="passed").length, spend};
+}
+function cellClass(m,t){
+  const st=S.run.state; if(st==="idle") return ["q",""];
+  const p=S.run.plan?.[m+"|"+t]; if(!p) return ["x","–"];
+  if(S.run.t<p.st) return ["q",""];
+  if(S.run.t<p.en) return ["r","", Math.round(100*(S.run.t-p.st)/(p.en-p.st))];
+  const c=cell(m,t); return c.s==="passed"?["p","✓ "+c.k]: c.s==="unscored"?["u","not graded"]:["f",c.k];
+}
+function viewRun(){
+  const st=S.run.state, ms=selModels(), ts=selTasks();
+  const controls = st==="idle" ? `<button class="btn primary" id="runStart">${ICON.play} Start run</button>`
+    : st==="done" ? `<button class="btn" id="runAgain">Replay again</button><button class="btn primary" data-go="report">Open report</button>`
+    : `<button class="btn" id="runPause">${st==="paused"?"Resume":"Pause"}</button><button class="btn" id="runSkip">Skip to end</button>`;
+  return `<div class="panel-head"><div><div class="eyebrow">Step 5</div><h2>Run</h2>
+    <p>Replays the recorded attempts in the order the orchestrator runs them, one at a time, each taking its real duration. Spend counts paid tokens only.</p></div>
+    <div class="seg" role="group" aria-label="Replay speed">${[120,600,3000].map(v=>`<button data-speed="${v}" class="${S.run.speed===v?"on":""}">${v}×</button>`).join("")}</div></div>
+  <div class="panel-body">
+    <div class="runbar">
+      <div><b id="rTime">0s</b><span>run time, of <span id="rEnd">${dur(schedule().end)}</span></span></div>
+      <div><b id="rDone">0</b><span>attempts finished, of ${Object.keys(schedule().plan).length}</span></div>
+      <div><b id="rPass">0</b><span>passed</span></div>
+      <div><b id="rSpend">$0</b><span>token spend</span></div>
+    </div>
+    <div class="progress" aria-hidden="true"><i id="rBar" style="width:0%"></i></div>
+    <div class="toolbar">${controls}
+      <div class="legend" style="margin-left:auto"><span><span class="c q">·</span>queued</span><span><span class="c r">·</span>running</span><span><span class="c p">✓</span>passed</span><span><span class="c f">0/2</span>failed, hidden tests passed</span><span><span class="c u">—</span>not graded</span><span><span class="c x">–</span>not run</span></div>
+    </div>
+    <div class="run-grid">
+      <div class="mx"><table><thead><tr><th>Task</th>${ms.map(m=>`<th class="mh"><span class="sw" style="background:var(${MK[m].color})"></span>${esc(MK[m].short)}</th>`).join("")}</tr></thead>
+        <tbody>${ts.map(t=>`<tr><td class="tid mono">${t}</td>${ms.map(m=>`<td><div class="c q" data-cell="${esc(m)}|${t}"></div></td>`).join("")}</tr>`).join("")}</tbody></table></div>
+      <div class="log"><h3>Finished attempts</h3><ol id="rLog"><li class="dim" style="display:block">Nothing yet. Start the run to see attempts finish here.</li></ol></div>
+    </div>
+  </div>`;
+}
+function paintRun(){
+  if(S.step!=="run") { renderSteps(); return; }
+  const r=runStats(), end=S.run.end||schedule().end;
+  const set=(id,v)=>{const el=$("#"+id); if(el) el.textContent=v;};
+  set("rTime",dur(S.run.t)); set("rDone",r.done); set("rPass",r.passed); set("rSpend",usd(r.spend));
+  const bar=$("#rBar"); if(bar) bar.style.width=(end?100*S.run.t/end:0)+"%";
+  document.querySelectorAll("[data-cell]").forEach(el=>{
+    const [m,t]=el.dataset.cell.split("|"); const [k,txt,p]=cellClass(m,t);
+    if(el.className!=="c "+k) el.className="c "+k;
+    if(el.textContent!==txt) el.textContent=txt;
+    if(p!=null) el.style.setProperty("--p",p+"%");
+  });
+  const log=$("#rLog");
+  if(log && S.run.log.length){
+    log.innerHTML=S.run.log.slice(-40).reverse().map(x=>{const c=x.c, k=c.s==="passed"?"p":c.s==="unscored"?"u":"f";
+      const what=c.s==="passed"?`passed · ${c.k} hidden tests`:c.s==="unscored"?"not graded":`failed · ${c.k} · ${c.c||""}`;
+      return `<li><span class="ic ${k}">${k==="p"?"✓":k==="f"?"✗":"–"}</span><span><b>${esc(x.m)}</b> <span class="mono">${x.t}</span><br><span class="dim">${esc(what)}${c.sec?` · ${mins(c.sec)}`:""}${c.usd&&MK[x.m].group!=="self"?` · ${usd(c.usd)}`:""}</span></span></li>`;}).join("");
+  }
+  renderSteps();
+}
+function bindRun(){
+  document.querySelectorAll("[data-speed]").forEach(b=>b.onclick=()=>{S.run.speed=+b.dataset.speed; document.querySelectorAll("[data-speed]").forEach(x=>x.classList.toggle("on",x===b));});
+  const on=(id,f)=>{const el=$("#"+id); if(el) el.onclick=f;};
+  on("runStart",startRun); on("runAgain",startRun);
+  on("runPause",()=>{ if(S.run.state==="running"){S.run.state="paused"; stopLoop();} else {S.run.state="running"; S.run.last=performance.now(); loop();} render(); });
+  on("runSkip",()=>finishRun());
+  paintRun();
+}
+
+/* ---------- step: report ---------- */
+function reportData(){
+  const ts=selTasks(), ms=selModels();
+  const M=ms.map(m=>metrics(m,ts));
+  const solvedSets=Object.fromEntries(ms.map(m=>[m,new Set(ts.filter(t=>cell(m,t)?.s==="passed"))]));
+  const ran=ts.filter(t=>ms.some(m=>cell(m,t))), any=ran.filter(t=>ms.some(m=>solvedSets[m].has(t))), none=ran.filter(t=>!any.includes(t));
+  const uniq=Object.fromEntries(ms.map(m=>[m,[...solvedSets[m]].filter(t=>ms.every(o=>o===m||!solvedSets[o].has(t)))]));
+  return {ts,ms,M,ran,any,none,uniq,spend:M.reduce((a,x)=>a+(MK[x.m].group==="self"?0:x.cost),0),hours:M.reduce((a,x)=>a+x.secTotal,0)/3600};
+}
+function findings(R){
+  const out=[], by=f=>[...R.M].sort(f);
+  const best=by((a,b)=>b.rate-a.rate||a.cpa-b.cpa)[0];
+  out.push(`<b>${esc(best.m)}</b> solved the most: ${best.solved} of ${best.n} (${Math.round(best.rate*100)}%).`);
+  const free=R.M.filter(x=>MK[x.m].group==="self"); if(free.length){ const f=by((a,b)=>b.rate-a.rate).find(x=>MK[x.m].group==="self");
+    out.push(`Best free model: <b>${esc(f.m)}</b>, ${f.solved} of ${f.n} with no token cost${best.m!==f.m&&best.solved?`, ${Math.round(100*f.solved/best.solved)}% of the leader's solves`:""}.`); }
+  const paid=R.M.filter(x=>MK[x.m].group!=="self"&&x.cps!=null).sort((a,b)=>a.cps-b.cps);
+  if(paid.length) out.push(`Cheapest paid model per solved task: <b>${esc(paid[0].m)}</b> at ${usd(paid[0].cps)}${paid.length>1?`; the most expensive is ${esc(paid.at(-1).m)} at ${usd(paid.at(-1).cps)}`:""}.`);
+  const fast=by((a,b)=>a.sec-b.sec)[0], slow=by((a,b)=>b.sec-a.sec)[0];
+  if(R.M.length>1) out.push(`Fastest per attempt: ${esc(fast.m)} (${mins(fast.sec)}). Slowest: ${esc(slow.m)} (${mins(slow.sec)}).`);
+  if(R.ran.length<R.ts.length) out.push(`${R.ts.length-R.ran.length} selected task${R.ts.length-R.ran.length>1?"s have":" has"} no results yet.`);
+  out.push(`${R.any.length} of ${R.ran.length} attempted tasks were solved by at least one model; ${R.none.length} by none${R.none.length&&R.none.length<=6?` (${R.none.map(t=>`<span class="mono">${t}</span>`).join(", ")})`:""}.`);
+  const u=R.ms.filter(m=>R.uniq[m].length).map(m=>`${esc(m)} ${R.uniq[m].length}`); if(u.length&&R.ms.length>1) out.push(`Tasks only one model solved: ${u.join(", ")}.`);
+  const un=R.M.filter(x=>x.unscored); un.forEach(x=>out.push(`${esc(x.m)}: ${x.unscored} attempt${x.unscored>1?"s":""} not graded (grading did not finish); its rates use ${x.n} attempts.`));
+  return out;
+}
+function niceMax(v){ const e=Math.pow(10,Math.floor(Math.log10(v))), f=v/e; return e*([1,2,2.5,4,5,8,10].find(n=>n>=f-1e-9)||10); }
+function chartBars(id, R, val, fmt, label, max, lab){
+  const el=$("#"+id); if(!el) return; const W=Math.max(260,el.clientWidth), rowH=30, top=6, nameW=Math.min(150,W*0.36), right=92;
+  const H=top+R.M.length*rowH+18, x0=nameW, x1=W-right, mx=max ?? niceMax(Math.max(...R.M.map(val)) || 1);
+  const sx=v=>x0+(x1-x0)*Math.max(0,v)/mx, ticks=((x1-x0)<240?[0,.5,1]:[0,.25,.5,.75,1]).map(f=>f*mx);
+  let s=`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}">`;
+  ticks.forEach(v=>{s+=`<line class="grid" x1="${sx(v)}" x2="${sx(v)}" y1="${top}" y2="${H-18}"/><text x="${sx(v)}" y="${H-4}" text-anchor="middle">${fmt(v,true)}</text>`;});
+  R.M.forEach((m,i)=>{const y=top+i*rowH+8, w=Math.max(2,sx(val(m))-x0);
+    s+=`<text class="lab" x="${x0-10}" y="${y+10}" text-anchor="end">${esc(m.m)}</text>`;
+    s+=`<rect x="${x0}" y="${y}" width="${w}" height="14" rx="3" fill="var(${MK[m.m].color})" data-tip="${esc(m.m)}|${esc(label)}: ${esc(fmt(val(m)))}"/>`;
+    s+=`<rect x="${x0}" y="${y-8}" width="${x1-x0}" height="30" fill="transparent" data-tip="${esc(m.m)}|${esc(label)}: ${esc(fmt(val(m)))}"/>`;
+    s+=`<text class="v" x="${x0+w+8}" y="${y+11}">${esc(lab?lab(m):fmt(val(m)))}</text>`;});
+  el.innerHTML=s+"</svg>";
+}
+function chartScatter(id,R){
+  const el=$("#"+id); if(!el) return; const W=Math.max(280,el.clientWidth), H=290, L=48, Rt=24, T=14, B=40, lane=58;
+  const lo=Math.log10(0.001), hi=Math.log10(20);
+  const sx=v=> v<=0? L+lane/2 : L+lane+16+(W-L-Rt-lane-16)*(Math.log10(v)-lo)/(hi-lo), sy=r=>T+(H-T-B)*(1-r);
+  let s=`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Solve rate against token cost per attempt">`;
+  [0,.25,.5,.75,1].forEach(r=>{s+=`<line class="grid" x1="${L}" x2="${W-Rt}" y1="${sy(r)}" y2="${sy(r)}"/><text x="${L-8}" y="${sy(r)+4}" text-anchor="end">${r*100}%</text>`;});
+  s+=`<rect x="${L}" y="${T}" width="${lane}" height="${H-T-B}" fill="var(--sunk)"/><text x="${L+lane/2}" y="${H-B+16}" text-anchor="middle">$0</text>`;
+  [0.001,0.01,0.1,1,10].forEach(v=>{s+=`<line class="grid" x1="${sx(v)}" x2="${sx(v)}" y1="${T}" y2="${H-B}"/><text x="${sx(v)}" y="${H-B+16}" text-anchor="middle">${v<1?"$"+v:"$"+v}</text>`;});
+  s+=`<text x="${(L+lane+W-Rt)/2}" y="${H-4}" text-anchor="middle">Token cost per attempt (log scale)</text>`;
+  const pts=R.M.map(m=>({m, x:sx(MK[m.m].group==="self"?0:m.cpa), y:sy(m.rate)}));
+  const boxes=[]; const hit=(a)=>boxes.some(b=>a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h);
+  pts.forEach(p=>{ boxes.push({x:p.x-8,y:p.y-8,w:16,h:16}); });
+  pts.forEach(p=>{ const w=p.m.m.length*6.6, right=p.x+11+w<W-4; let ly=p.y-8, k=0, box;
+    do{ box={x:right?p.x+9:p.x-11-w, y:ly-11, w, h:14}; if(!hit(box)) break; k++; ly = p.y-8 + (k%2? -14*Math.ceil(k/2) : 14*Math.ceil(k/2)); }while(k<8);
+    boxes.push(box); p.ly=ly; p.right=right; });
+  pts.forEach(p=>{ const right=p.right; const tipTxt=`${p.m.m}|Solved ${p.m.solved}/${p.m.n} (${Math.round(p.m.rate*100)}%) · ${MK[p.m.m].group==="self"?"$0 tokens":usd(p.m.cpa)+" per attempt"}`;
+    s+=`<circle cx="${p.x}" cy="${p.y}" r="6.5" fill="var(${MK[p.m.m].color})" stroke="var(--panel)" stroke-width="2"/>`;
+    s+=`<circle cx="${p.x}" cy="${p.y}" r="14" fill="transparent" data-tip="${esc(tipTxt)}"/>`;
+    s+=`<text class="lab" x="${right?p.x+11:p.x-11}" y="${p.ly}" text-anchor="${right?"start":"end"}">${esc(p.m.m)}</text>`;});
+  el.innerHTML=s+"</svg>";
+}
+function viewReport(){
+  if(S.run.state!=="done") return `<div class="panel-head"><div><div class="eyebrow">Step 6</div><h2>Report</h2></div></div>
+    <div class="panel-body"><div class="empty"><h3>The report is written when the run finishes</h3>
+    <p>It compares solve rate, token cost, time and tokens for the selected models, then lists every task's result and why attempts failed.</p>
+    <div class="toolbar" style="justify-content:center">${S.run.state==="idle"?`<button class="btn primary" id="repRun">${ICON.play} Start run</button>`:`<button class="btn" data-go="run">View progress</button>`}<button class="btn" id="repNow">Use recorded results now</button></div></div></div>`;
+  const R=reportData(), F=findings(R);
+  const cats=[...new Set(R.M.flatMap(x=>Object.keys(x.cats)))].sort((a,b)=>R.M.reduce((s,x)=>s+(x.cats[b]||0),0)-R.M.reduce((s,x)=>s+(x.cats[a]||0),0));
+  const maxCat=Math.max(1,...R.M.flatMap(x=>Object.values(x.cats)));
+  const stopNames={finished:"declared done",step_limit:"step limit",cost_cap:"cost cap",cost_limit:"cost cap",time_limit:"time limit",error:"error"};
+  return `<div class="panel-head"><div style="flex:1 1 100%"><div class="rep-head"><div><div class="eyebrow">Step 6 · generated ${new Date().toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"})}</div><h2>Model analysis: ${esc(REPO.name)}</h2></div>
+    <button class="btn small" id="copyMd">${ICON.copy} Copy as Markdown</button></div>
+    <p class="headline" style="margin-top:12px">${F[0]} ${F[1]?F[1]:""}</p></div></div>
+  <div class="panel-body">
+    <div class="tiles">
+      <div class="tile"><b>${R.M.reduce((a,x)=>a+x.n+x.unscored,0)}</b><span>attempts (${R.ran.length} tasks × ${R.ms.length} model${R.ms.length>1?"s":""})</span></div>
+      <div class="tile"><b>${R.any.length}</b><span>tasks solved by any model</span></div>
+      <div class="tile"><b>${usd(R.spend)}</b><span>token spend, paid models</span></div>
+      <div class="tile"><b>${R.hours.toFixed(1)} h</b><span>agent time, all attempts</span></div>
+    </div>
+    <div class="charts">
+      <div class="chart"><h3>Solve rate</h3><p>Share of scored attempts where every hidden test passed.</p><div id="chSolve"></div></div>
+      <div class="chart"><h3>Solve rate against cost</h3><p>Up and left is better. Free models sit in the $0 lane.</p><div id="chScatter"></div></div>
+      <div class="chart"><h3>Time per attempt</h3><p>Mean minutes from first prompt to final patch.</p><div id="chTime"></div></div>
+      <div class="chart"><h3>Tokens per attempt</h3><p>Mean input + output tokens, cache reads counted in full.</p><div id="chTok"></div></div>
+      <div class="chart"><h3>Token cost per solved task</h3><p>Total token spend ÷ tasks solved. Free models are $0.</p><div id="chCps"></div></div>
+      <div class="chart"><h3>Findings</h3><ul class="findings">${F.map(f=>`<li>${f}</li>`).join("")}</ul></div>
+    </div>
+    <div><h3 style="margin-bottom:8px">Cost, tokens and time</h3><div class="tbl-wrap"><table class="sum-tbl">
+      <thead><tr><th>Model</th><th class="r">Solved</th><th class="r">Cost / attempt</th><th class="r">Cost / solve</th><th class="r">Min / attempt</th><th class="r">Input tok</th><th class="r">Output tok</th><th class="r">Steps</th><th>How attempts ended</th></tr></thead>
+      <tbody>${R.M.map(x=>`<tr><td><span class="sw" style="display:inline-block;background:var(${MK[x.m].color});margin-right:8px"></span>${esc(x.m)}</td>
+        <td class="r num"><b>${x.solved}</b>/${x.n}</td><td class="r num">${MK[x.m].group==="self"?"$0":usd(x.cpa)}</td><td class="r num">${MK[x.m].group==="self"?"$0":usd(x.cps)}</td>
+        <td class="r num">${(x.sec/60).toFixed(1)}</td><td class="r num">${tok(x.ti)}</td><td class="r num">${tok(x.to)}</td><td class="r num">${x.steps.toFixed(0)}</td>
+        <td class="dim" style="font-size:12px">${Object.entries(x.stops).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${stopNames[k]||k} ${v}`).join(" · ")}</td></tr>`).join("")}</tbody></table></div>
+      <p class="note" style="margin-top:8px">Token cost is logged tokens × the prices in config.yaml, the same basis for every model. Free models cost $0 in tokens. Not measured: quality, maintainability and performance of the changes.</p></div>
+    <div><h3 style="margin-bottom:8px">Every task</h3><div class="mx"><table><thead><tr><th>Task</th><th>Change</th>${R.ms.map(m=>`<th class="mh"><span class="sw" style="background:var(${MK[m].color})"></span>${esc(MK[m].short)}</th>`).join("")}</tr></thead>
+      <tbody>${R.ts.map(t=>`<tr><td class="tid mono">${t}</td><td style="max-width:28ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px" title="${esc(TK[t].title)}">${esc(TK[t].title)}</td>${R.ms.map(m=>{const c=cell(m,t); if(!c) return `<td><div class="c x" data-tip="${esc(m+" · "+t)}|Not run">–</div></td>`; const k=c.s==="passed"?"p":c.s==="unscored"?"u":"f";
+        const tip=`${m} · ${t}|${c.s==="passed"?"Passed":c.s==="unscored"?"Not graded":"Failed: "+(c.c||"")}${c.k?` · hidden tests ${c.k}`:""}${c.sec?` · ${mins(c.sec)}`:""}${MK[m].group!=="self"&&c.usd?` · ${usd(c.usd)}`:""}`;
+        return `<td><div class="c ${k}" data-tip="${esc(tip)}">${k==="p"?"✓":k==="u"?"—":esc(c.k)}</div></td>`;}).join("")}</tr>`).join("")}</tbody></table></div>
+      <p class="note" style="margin-top:8px">Failed cells show hidden tests passed / total. Hover a cell for the failure reason.</p></div>
+    <div><h3 style="margin-bottom:8px">Why attempts failed</h3><div class="tbl-wrap"><table class="heat">
+      <thead><tr><th>Reason</th>${R.ms.map(m=>`<th class="r">${esc(MK[m].short)}</th>`).join("")}</tr></thead>
+      <tbody>${cats.map(c=>`<tr><td>${esc(c)}</td>${R.M.map(x=>{const v=x.cats[c]||0; return `<td class="h" style="background:color-mix(in srgb, var(--bad) ${v?Math.round(8+40*v/maxCat):0}%, transparent)">${v||'<span class="dim">·</span>'}</td>`;}).join("")}</tr>`).join("")}</tbody></table></div>
+      <p class="note" style="margin-top:8px">From grading: "made no code changes" = an empty change; "broke the code" = test files failed to load; "broke existing behaviour" = a test that passed before now fails; "only an error message's wording differed" = right fix, but a test checks the exact error text.</p></div>
+  </div>`;
+}
+function drawReport(){
+  if(S.step!=="report"||S.run.state!=="done") return;
+  const R=reportData(); const pct=(v,ax)=>Math.round(v*100)+"%";
+  chartBars("chSolve",R,m=>m.rate,(v,ax)=>pct(v),"Solve rate",1,m=>`${m.solved}/${m.n} · ${pct(m.rate)}`);
+  chartScatter("chScatter",R);
+  chartBars("chTime",R,m=>m.sec/60,(v,ax)=>ax?Math.round(v)+"m":v.toFixed(1)+" min","Minutes per attempt");
+  chartBars("chTok",R,m=>m.ti+m.to,(v,ax)=>tok(v),"Tokens per attempt");
+  chartBars("chCps",R,m=>MK[m.m].group==="self"?0:(m.cps??0),(v,ax)=>ax?"$"+(v<1?v.toFixed(1):Math.round(v)):(v===0?"$0":usd(v)),"Token cost per solved task");
+}
+function markdown(){
+  const R=reportData(), F=findings(R).map(f=>f.replace(/<[^>]+>/g,""));
+  const L=[`# Model analysis: ${REPO.name}`,``,`${R.ts.length} tasks × ${R.ms.length} models · run \`${S.cfg.run}\` · token spend ${usd(R.spend)}`,``,`## Findings`,...F.map(f=>`- ${f}`),``,
+    `## Cost, tokens and time`,`| Model | Solved | Cost / attempt | Cost / solve | Min / attempt | Input tok | Output tok |`,`| --- | ---: | ---: | ---: | ---: | ---: | ---: |`,
+    ...R.M.map(x=>`| ${x.m} | ${x.solved}/${x.n} | ${MK[x.m].group==="self"?"$0":usd(x.cpa)} | ${MK[x.m].group==="self"?"$0":usd(x.cps)} | ${(x.sec/60).toFixed(1)} | ${tok(x.ti)} | ${tok(x.to)} |`),``,
+    `## Every task`,`| Task | ${R.ms.join(" | ")} |`,`| --- |${R.ms.map(()=>" :---: |").join("")}`,
+    ...R.ts.map(t=>`| ${t} | ${R.ms.map(m=>{const c=cell(m,t); return !c?"not run":c.s==="passed"?"pass":c.s==="unscored"?"—":c.k;}).join(" | ")} |`),``,
+    `Token cost is logged tokens × the prices in config.yaml, the same basis for every model.`];
+  return L.join("\n");
+}
+function bindReport(){
+  const on=(id,f)=>{const el=$("#"+id); if(el) el.onclick=f;};
+  on("repRun",()=>{go("run"); startRun();});
+  on("repNow",()=>{ const sc=schedule(); S.run={...S.run,plan:sc.plan,end:sc.end,seen:new Set(),log:[]}; finishRun(); });
+  on("copyMd",()=>copy(markdown(),"Report copied as Markdown"));
+  drawReport();
+}
+
+/* ---------- router ---------- */
+const VIEWS={repo:[viewRepo,bindRepo],tasks:[viewTasks,bindTasks],models:[viewModels,bindModels],config:[viewConfig,bindConfig],run:[viewRun,bindRun],report:[viewReport,bindReport]};
+function render(){
+  const [v,b]=VIEWS[S.step]; $("#main").innerHTML=v(); b(); renderSteps(); renderPlan();
+}
+function go(step){ if(!VIEWS[step]) step="repo"; if(location.hash!=="#"+step) location.hash=step; else {S.step=step; render(); window.scrollTo({top:0});} }
+window.addEventListener("hashchange",()=>{const s=location.hash.slice(1); S.step=VIEWS[s]?s:"repo"; render(); window.scrollTo({top:0});});
+document.addEventListener("click",e=>{const g=e.target.closest("[data-go]"); if(g){e.preventDefault(); go(g.dataset.go);}});
+
+/* tooltip */
+const tip=$("#tip");
+document.addEventListener("pointermove",e=>{
+  const t=e.target.closest?.("[data-tip]"); if(!t){tip.hidden=true;return;}
+  const [h,b]=t.dataset.tip.split("|"); tip.innerHTML=`<b>${esc(h)}</b>${b?"<br>"+esc(b):""}`; tip.hidden=false;
+  const r=tip.getBoundingClientRect(); let x=e.clientX+14, y=e.clientY+14;
+  if(x+r.width>innerWidth-8) x=e.clientX-r.width-14; if(y+r.height>innerHeight-8) y=e.clientY-r.height-14;
+  tip.style.left=x+"px"; tip.style.top=y+"px";
+});
+let rz; window.addEventListener("resize",()=>{clearTimeout(rz); rz=setTimeout(drawReport,120);});
+
+S.step=VIEWS[location.hash.slice(1)]?location.hash.slice(1):"repo";
+render();
+</script>

@@ -360,3 +360,35 @@ def test_the_check_reads_a_real_commit_so_a_bad_github_token_fails_early(key, ca
     good = gw("task_builder", lambda *a: reply({"sha": "x"}))
     assert check_github(cfg, good) is True
     assert "the token works" in capsys.readouterr().out
+
+
+# ---------- console (ui/) ----------
+
+def test_the_console_is_built_from_run_folders_and_written_with_the_report(server_env):
+    from mcp_servers import report
+    from ui.build_console import build_data
+    a = make_attempt(server_env, "xarray-b3f5db3728", "gpt-oss-20b", True, cost=0.014)
+    b = make_attempt(server_env, "xarray-219292f5c8", "gpt-oss-20b", False, cost=0.026)
+    (b / "patch.diff").write_text("")                         # an empty change
+    data = build_data(example(), [server_env])
+    assert [m["key"] for m in data["models"]] == ["gpt-oss-20b"]
+    assert data["models"][0]["where"] == "DeepInfra via LiteLLM" and data["models"][0]["group"] == "api"
+    cells = data["cells"]["gpt-oss-20b"]
+    assert cells["b3f5db3728"]["s"] == "passed" and cells["b3f5db3728"]["k"] == "1/1"
+    assert cells["219292f5c8"]["c"] == "made no code changes"
+    assert len(data["tasks"]) == 10 and data["funnel"]["attempted"] == 2
+    assert next(t for t in data["tasks"] if t["id"] == "b3f5db3728")["title"].startswith("Use `._data`")
+    files = report.write_report("")
+    html = Path(files["console_html"]).read_text()
+    assert "__DATA__" not in html and '"gpt-oss-20b"' in html
+    assert html.count("</script>") == 1   # the embedded data cannot close the script early
+
+
+def test_console_failure_reasons_come_from_grading():
+    from ui.build_console import category
+    assert category({"solved_strict": True}, False) == "solved"
+    assert category({}, True) == "made no code changes"
+    assert category({"runtime_errors": ["x"]}, False) == "broke the code (tests could not load)"
+    assert category({"existing_tests_broken": ["x"]}, False) == "broke existing behaviour"
+    assert category({"solved_wording_ignored": True}, False) == "only an error message's wording differed"
+    assert category({}, False) == "incomplete or incorrect fix"
