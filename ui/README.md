@@ -22,3 +22,20 @@ Failure reasons come from grading: an empty change is "made no code changes", te
 to load are "broke the code", a test that passed before and now fails is "broke existing
 behaviour", and a fix that is right except for an error message's text is
 "only an error message's wording differed".
+
+## Quality and performance indicators (not scored)
+
+Pass/fail on the hidden tests is the only score. Alongside it, the report and the console show
+automatic indicators from `mcp_servers/indicators.py`, compared with the real fix:
+
+| Indicator | How |
+|---|---|
+| Size ×fix | median lines changed ÷ the real fix's (code files only) |
+| Unrelated | attempts changing code files the real fix did not touch |
+| Test edits | attempts that edited test files (grading ignores them) |
+| Cx added / Cx vs fix | cyclomatic complexity added to the changed files (Python `ast`), and minus the real fix's |
+| New lint | new `ruff` findings in the changed files (`pip install ruff`; shows "–" without it) |
+| Speed ×fix | median test-run time ÷ the real fix's, solved attempts only |
+
+They need the local repository (`repo_path`) and are cached as `indicators.json` in each attempt
+folder. Calibrated quality, maintainability and performance scoring is outside the MVP.

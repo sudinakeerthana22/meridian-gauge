@@ -97,7 +97,10 @@ def model_meta(name: str, cfg: dict, proxy: bool) -> dict:
 
 
 def build_data(cfg: dict, run_dirs: list[Path]) -> dict:
-    repo = Path(cfg.get("repo_path", "../xarray")).name
+    from mcp_servers.indicators import for_attempt
+
+    repo_path = Path(cfg.get("repo_path", "../xarray"))
+    repo = repo_path.name
     task_root = ROOT / "tasks" / repo
     candidates = {}
     cand_path = ROOT / "task_builder" / "candidates.jsonl"
@@ -119,6 +122,13 @@ def build_data(cfg: dict, run_dirs: list[Path]) -> dict:
             for mdir in sorted((tdir / "attempts").glob("*")):
                 c = cell(mdir)
                 if c:
+                    ind = for_attempt(mdir, task_root / tid / "task.json", repo_path) if c["s"] != "unscored" else None
+                    if ind:  # quality and performance indicators (not scored)
+                        c["q"] = {"lines": ind.get("lines_changed"), "size": ind.get("size_vs_fix"),
+                                  "unrel": len(ind["unrelated_files"]) if ind.get("unrelated_files") is not None else None,
+                                  "tests": bool(ind.get("edited_tests")), "cx": ind.get("complexity_added"),
+                                  "cxfix": ind.get("complexity_vs_fix"), "lint": ind.get("new_lint_issues"),
+                                  "time": ind.get("test_time_vs_fix")}
                     cells.setdefault(mdir.name, {})[tid] = c
 
     tasks, excluded = [], []
