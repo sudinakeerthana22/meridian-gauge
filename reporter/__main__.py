@@ -63,6 +63,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"FAILED: {e}", file=sys.stderr)
         return 1
     print(f"Report: {files['report_html']}\n        {files['report_md']}\n        {files['results_csv']}")
+    if files.get("console_html"):
+        print(f"Console: {files['console_html']}")
     return 0
 
 

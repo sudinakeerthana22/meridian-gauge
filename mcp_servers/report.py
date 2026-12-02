@@ -3,7 +3,8 @@ the run folder; nothing leaves this machine (the charts are drawn as SVG in the 
 
 Tools
     run_summary()                 per model: solved, cost, time, steps, tokens; per task: who solved it
-    write_report(summary_text)    report/report.md, report/report.html (charts), report/results.csv
+    write_report(summary_text)    report/report.md, report/report.html (charts), report/results.csv,
+                                  report/console.html (the interactive console, ui/)
 
 Run by LiteLLM:  python -m mcp_servers.report   (stdio)
 """
@@ -15,15 +16,19 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .common import MCPServer, ToolError, load_config, run_dir
+from .common import MCPServer, ROOT, ToolError, load_config, run_dir
 
 mcp = MCPServer("report", instructions="Numbers and the written report for a Meridian Gauge run.")
 
 
 # ---------- reading the run folder ----------
 
-def collect(run: Path) -> list[dict]:
-    """One row per attempt that has a result.json."""
+def collect(run: Path, cfg: dict | None = None) -> list[dict]:
+    """One row per attempt that has a result.json. With the config, also each attempt's quality
+    and performance indicators (mcp_servers/indicators.py: not scored)."""
+    from .indicators import for_attempt
+
+    repo = Path((cfg or {}).get("repo_path", "../xarray"))
     rows = []
     for result_path in sorted(run.glob("tasks/*/attempts/*/result.json")):
         folder = result_path.parent
@@ -46,6 +51,15 @@ def collect(run: Path) -> list[dict]:
             "cost_usd": attempt.get("cost_usd", 0.0),
             "host": attempt.get("host", ""),
         })
+        if cfg is not None:
+            tid = rows[-1]["task_id"].split("-", 1)[-1]
+            ind = for_attempt(folder, ROOT / "tasks" / repo.name / tid / "task.json", repo) or {}
+            rows[-1].update({
+                "lines_changed": ind.get("lines_changed"), "size_vs_fix": ind.get("size_vs_fix"),
+                "unrelated_files": len(ind["unrelated_files"]) if ind.get("unrelated_files") is not None else None,
+                "edited_tests": ind.get("edited_tests"), "complexity_added": ind.get("complexity_added"),
+                "complexity_vs_fix": ind.get("complexity_vs_fix"), "new_lint_issues": ind.get("new_lint_issues"),
+                "test_seconds": ind.get("test_seconds"), "test_time_vs_fix": ind.get("test_time_vs_fix")})
     return rows
 
 
@@ -74,12 +88,58 @@ def summarize(rows: list[dict]) -> dict:
         m["avg_minutes"] = round(m["minutes"] / n, 2)
         m["avg_steps"] = round(m["steps"] / n, 1)
         del m["minutes"], m["steps"]
+    for name, m in models.items():
+        m["indicators"] = indicator_summary([r for r in rows if r["model"] == name])
     tasks: dict[str, dict] = {}
     for r in rows:
         tasks.setdefault(r["task_id"], {})[r["model"]] = "solved" if r["solved_strict"] else (
             "wording only" if r["solved_wording_ignored"] else "not solved")
     return {"attempts": len(rows), "models": models, "tasks": tasks,
             "total_cost_usd": round(sum(r["cost_usd"] or 0 for r in rows), 6)}
+
+
+def _mean(xs):
+    xs = [x for x in xs if x is not None]
+    return round(sum(xs) / len(xs), 2) if xs else None
+
+
+def _median(xs):
+    xs = sorted(x for x in xs if x is not None)
+    if not xs:
+        return None
+    mid = len(xs) // 2
+    return round(xs[mid] if len(xs) % 2 else (xs[mid - 1] + xs[mid]) / 2, 2)
+
+
+def indicator_summary(rows: list[dict]) -> dict | None:
+    """Per-model indicators (not scored). Size and complexity over attempts that changed code;
+    test time only over solved attempts, where it is comparable with the real fix."""
+    if not rows or "size_vs_fix" not in rows[0]:
+        return None
+    changed = [r for r in rows if r.get("lines_changed")]
+    lint = [r["new_lint_issues"] for r in changed if r.get("new_lint_issues") is not None]
+    return {
+        "attempts_with_changes": len(changed),
+        "size_vs_fix": _median([r["size_vs_fix"] for r in changed]),
+        "unrelated_files": sum(1 for r in changed if r.get("unrelated_files")),
+        "edited_tests": sum(1 for r in rows if r.get("edited_tests")),
+        "complexity_added": _mean([r["complexity_added"] for r in changed]),
+        "complexity_vs_fix": _mean([r["complexity_vs_fix"] for r in changed]),
+        "new_lint_issues": sum(lint) if lint else None,
+        "test_time_vs_fix": _median([r["test_time_vs_fix"] for r in rows if r["solved_strict"]]),
+        "solved_timed": sum(1 for r in rows if r["solved_strict"] and r.get("test_time_vs_fix") is not None),
+    }
+
+
+INDICATOR_NOTE = ("Indicators, not scored. Pass/fail on the hidden tests is the only score; calibrated "
+                  "quality, maintainability and performance scoring is outside the MVP. Size is the "
+                  "median of the change's lines over the real fix's (1.0 = same size); complexity is "
+                  "cyclomatic complexity added per change; test time is the median of the task's test run "
+                  "against the real fix's, over solved attempts only (broken code changes what tests do).")
+
+
+def _x(v, unit=""):
+    return "–" if v is None else f"{v}{unit}"
 
 
 # ---------- writing the report ----------
@@ -114,12 +174,39 @@ def render_markdown(s: dict, summary_text: str, when: str) -> str:
     for name, m in s["models"].items():
         lines.append(f"| {name} | {m['solved_strict']}/{m['attempts']} | {m['solved_wording_ignored']}/{m['attempts']} "
                      f"| ${m['cost_usd']:.4f} | ${m['cost_per_task']:.4f} | {m['avg_minutes']} | {m['avg_steps']} |")
+    if any(m.get("indicators") for m in s["models"].values()):
+        lines += ["", "## Quality and performance indicators (not scored)", "",
+                  "| Model | Changes | Size vs real fix | Unrelated files | Edited tests | Complexity added | vs real fix | New lint issues | Test time vs real fix (solved) |",
+                  "|---|---|---|---|---|---|---|---|---|"]
+        for name, m in s["models"].items():
+            i = m.get("indicators") or {}
+            lines.append(f"| {name} | {i.get('attempts_with_changes', '–')} | {_x(i.get('size_vs_fix'), '×')} | "
+                         f"{_x(i.get('unrelated_files'))} | {_x(i.get('edited_tests'))} | {_x(i.get('complexity_added'))} | "
+                         f"{_x(i.get('complexity_vs_fix'))} | {_x(i.get('new_lint_issues'))} | {_x(i.get('test_time_vs_fix'), '×')} |")
+        lines += ["", INDICATOR_NOTE]
     models = list(s["models"])
     lines += ["", "## By task", "", "| Task | " + " | ".join(models) + " |",
               "|---|" + "---|" * len(models)]
     for task, per in s["tasks"].items():
         lines.append(f"| {task} | " + " | ".join(per.get(m, "-") for m in models) + " |")
     return "\n".join(lines) + "\n"
+
+
+def indicator_html(s: dict) -> str:
+    if not any(m.get("indicators") for m in s["models"].values()):
+        return ""
+    rows = ""
+    for name, m in s["models"].items():
+        i = m.get("indicators") or {}
+        rows += (f"<tr><td>{html.escape(name)}</td><td>{i.get('attempts_with_changes', '–')}</td>"
+                 f"<td>{_x(i.get('size_vs_fix'), '×')}</td><td>{_x(i.get('unrelated_files'))}</td>"
+                 f"<td>{_x(i.get('edited_tests'))}</td><td>{_x(i.get('complexity_added'))}</td>"
+                 f"<td>{_x(i.get('complexity_vs_fix'))}</td><td>{_x(i.get('new_lint_issues'))}</td>"
+                 f"<td>{_x(i.get('test_time_vs_fix'), '×')}</td></tr>")
+    return ("<h2>Quality and performance indicators (not scored)</h2><table><tr><th>Model</th><th>Changes</th>"
+            "<th>Size vs real fix</th><th>Unrelated files</th><th>Edited tests</th><th>Complexity added</th>"
+            "<th>vs real fix</th><th>New lint issues</th><th>Test time vs real fix (solved)</th></tr>"
+            f"{rows}</table><p style=\"color:#666;font-size:13px;max-width:80ch\">{html.escape(INDICATOR_NOTE)}</p>")
 
 
 def render_html(s: dict, summary_text: str, when: str) -> str:
@@ -156,14 +243,15 @@ th{{background:#f4f4f6}} .solved{{background:#e3f4e6}} .not-solved{{background:#
 {bar_chart("Cost per task (USD)", costs, "${:.4f}")}
 {bar_chart("Average minutes per task", minutes, "{:.1f}")}
 </div>
+{indicator_html(s)}
 <h2>By task</h2>
 <table><tr><th>Task</th>{"".join(f"<th>{html.escape(m)}</th>" for m in models)}</tr>{task_rows}</table>
 </body></html>
 """
 
 
-def write(run: Path, summary_text: str = "") -> dict:
-    rows = collect(run)
+def write(run: Path, summary_text: str = "", cfg: dict | None = None) -> dict:
+    rows = collect(run, cfg)
     if not rows:
         raise ToolError(f"no results yet in {run} (run the orchestrator first)")
     s = summarize(rows)
@@ -177,8 +265,12 @@ def write(run: Path, summary_text: str = "") -> dict:
         w.writeheader()
         w.writerows(rows)
     (out / "summary.json").write_text(json.dumps(s, indent=1) + "\n")
-    return {"report_md": str(out / "report.md"), "report_html": str(out / "report.html"),
-            "results_csv": str(out / "results.csv"), "attempts": len(rows)}
+    files = {"report_md": str(out / "report.md"), "report_html": str(out / "report.html"),
+             "results_csv": str(out / "results.csv"), "attempts": len(rows)}
+    if cfg is not None:  # the interactive console (ui/), from the same run folder
+        from ui.build_console import build
+        files["console_html"] = build(cfg, [run], out / "console.html")["console_html"]
+    return files
 
 
 # ---------- tools ----------
@@ -186,15 +278,18 @@ def write(run: Path, summary_text: str = "") -> dict:
 @mcp.tool()
 def run_summary(run_folder: str = "") -> dict:
     """Numbers for the run: per model (solved, solve rate, cost, cost per task and per solved
-    task, average minutes and steps, tokens, how attempts ended) and per task (who solved it)."""
-    return summarize(collect(run_dir(load_config(), run_folder)))
+    task, average minutes and steps, tokens, how attempts ended, and quality and performance
+    indicators, which are not scored) and per task (who solved it)."""
+    cfg = load_config()
+    return summarize(collect(run_dir(cfg, run_folder), cfg))
 
 
 @mcp.tool()
 def write_report(summary_text: str = "", run_folder: str = "") -> dict:
-    """Write report/report.md, report/report.html (with charts) and report/results.csv in the run
-    folder. summary_text: an optional short written summary to put at the top."""
-    return write(run_dir(load_config(), run_folder), summary_text[:4000])
+    """Write report/report.md, report/report.html (with charts), report/results.csv and
+    report/console.html (the interactive console) in the run folder. summary_text: an optional short written summary to put at the top."""
+    cfg = load_config()
+    return write(run_dir(cfg, run_folder), summary_text[:4000], cfg)
 
 
 if __name__ == "__main__":
