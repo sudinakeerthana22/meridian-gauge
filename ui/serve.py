@@ -116,13 +116,18 @@ class Runner:
             self.run, self.started = name, time.time()
             return {"run": name, "pid": self.proc.pid, "free": free}
 
-    def stop(self) -> dict:
+    def stop(self, wait: bool = False) -> dict:
+        """Stop the run like Ctrl+C, then remove every sandbox. wait: block until that is done
+        (when the console itself is shutting down, so nothing is left running behind it)."""
         with self.lock:
             if not self.proc or self.proc.poll() is not None:
                 return {"stopped": False}
             proc, cfg_path = self.proc, self.run_dir(self.run) / "config.ui.yaml"
             os.killpg(proc.pid, signal.SIGINT)  # like Ctrl+C: the orchestrator stops after cleaning up
-        threading.Thread(target=_finish_stop, args=(proc, cfg_path), daemon=True).start()
+        finisher = threading.Thread(target=_finish_stop, args=(proc, cfg_path), daemon=True)
+        finisher.start()
+        if wait:
+            finisher.join()
         return {"stopped": True}
 
     def status(self, name: str) -> dict:
@@ -138,13 +143,36 @@ class Runner:
             for line in reversed(lines):
                 m = RUNNING.match(line.strip())
                 if m:
-                    current = {"task": m.group(1).split("-", 1)[-1], "model": m.group(2)}
+                    current = {"task": m.group(1).split("-", 1)[-1], "model": m.group(2),
+                               **live_progress(out / "gateway_calls.jsonl", f"{m.group(1)} / {m.group(2)}")}
                     break
         return {"run": name, "running": running, "current": current,
                 "exit": (self.proc.returncode if mine and not running else None),
                 "seconds": round(time.time() - self.started) if mine else None,
                 "log": lines[-60:],
                 "data": build_data(self.cfg, [out] if out.exists() else [], all_models=True)}
+
+
+def live_progress(log: Path, attempt: str) -> dict:
+    """Steps and cost so far of the attempt that is running, from the gateway's call log (the
+    attempt's own files are only written when it ends)."""
+    steps, cost, last = 0, 0.0, None
+    try:
+        with open(log, encoding="utf-8") as fh:
+            for line in fh:
+                if attempt not in line:
+                    continue
+                try:
+                    x = json.loads(line)
+                except ValueError:
+                    continue
+                if x.get("attempt") == attempt and "model_requested" in x:
+                    steps += 1
+                    cost += x.get("cost_usd") or 0
+                    last = x.get("time")
+    except OSError:
+        pass
+    return {"steps": steps, "cost": round(cost, 6), "last_call": last}
 
 
 def make_handler(runner: Runner, page: callable):
@@ -211,10 +239,18 @@ def main(argv: list[str] | None = None) -> int:
 
     server = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(runner, page))
     print(f"Meridian Gauge console: http://localhost:{a.port}  (Ctrl+C to stop)", flush=True)
+    def shut_down(signum, frame):  # closing the window (SIGHUP) or a plain kill (SIGTERM): like Ctrl+C
+        raise KeyboardInterrupt
+
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, shut_down)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        runner.stop()
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)  # let the cleanup below finish
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        if runner.stop(wait=True)["stopped"]:
+            print("Stopped the run and removed its sandboxes.", flush=True)
     return 0
 
 

@@ -2,7 +2,11 @@
 import pytest
 import yaml
 
+import subprocess
+
 from ui import serve
+
+REAL_POPEN = subprocess.Popen  # the runner fixture fakes subprocess.Popen
 
 
 class FakeProc:
@@ -80,7 +84,7 @@ def test_status_reads_the_attempt_in_progress(runner, tmp_path):
         "xarray-aaa111: building the answer key\nxarray-aaa111 / scripted: running\n")
     st = runner.status("ui-5")
     assert st["running"] is True
-    assert st["current"] == {"task": "aaa111", "model": "scripted"}
+    assert st["current"] == {"task": "aaa111", "model": "scripted", "steps": 0, "cost": 0.0, "last_call": None}
     with pytest.raises(ValueError):
         runner.status("../x")
 
@@ -100,3 +104,39 @@ def test_cost_estimate_uses_earlier_paid_attempts(tmp_path, monkeypatch):
         a.mkdir(parents=True)
         (a / "attempt.json").write_text(json.dumps({"tokens_in": tin, "tokens_out": 10}))
     assert build_console.token_guess(cfg) == {"in": 200, "out": 10, "attempts": 2}
+
+
+def test_shutting_the_console_down_stops_the_run_and_waits_for_cleanup(runner, monkeypatch):
+    done = []
+    monkeypatch.setattr(serve, "_finish_stop", lambda proc, cfg: (proc.wait(), done.append(proc.returncode)))
+    proc = REAL_POPEN(["sleep", "60"], start_new_session=True)   # stands in for the pipeline
+    runner.proc, runner.run = proc, "ui-x"
+    assert runner.stop(wait=True) == {"stopped": True}
+    assert done and proc.poll() is not None                    # interrupted, and cleanup ran before returning
+
+
+def test_closing_the_window_stops_a_run(tmp_path):
+    """SIGHUP (the Terminal window closing) and SIGTERM shut the console down like Ctrl+C."""
+    import subprocess as sp, sys, time, yaml
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text(yaml.safe_dump({"run_dir": str(tmp_path / "run"), "repo_path": str(tmp_path / "none")}))
+    for sig in ("HUP", "TERM"):
+        p = sp.Popen([sys.executable, "-m", "ui.serve", str(cfg), "--port", "0"], cwd=root,
+                     stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+        time.sleep(1.5)
+        p.send_signal(getattr(__import__("signal"), "SIG" + sig))
+        assert p.wait(timeout=10) == 0, p.stdout.read()
+
+
+def test_live_progress_counts_the_running_attempts_calls(tmp_path):
+    import json
+    log = tmp_path / "gateway_calls.jsonl"
+    rows = [{"model_requested": "m", "attempt": "xarray-a / m", "cost_usd": 0.001, "time": "t1"},
+            {"model_requested": "m", "attempt": "xarray-a / m", "cost_usd": 0.002, "time": "t2"},
+            {"model_requested": "m", "attempt": "xarray-b / m", "cost_usd": 0.5, "time": "t3"},
+            {"type": "mcp_tool", "attempt": "xarray-a / m"}]
+    log.write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json xarray-a / m\n")
+    assert serve.live_progress(log, "xarray-a / m") == {"steps": 2, "cost": 0.003, "last_call": "t2"}
+    assert serve.live_progress(tmp_path / "none.jsonl", "x") == {"steps": 0, "cost": 0.0, "last_call": None}

@@ -186,6 +186,8 @@ def test_container_is_locked_down(tmp_path):
                  "--user 1000:1000", "--label gauge=1", "--pids-limit"):
         assert flag in joined
     assert f"{tmp_path.resolve()}:/work/repo" in joined
+    # tests that start their own Python process (xarray's test_lazy_import) find the repo's xarray
+    assert "-e PYTHONPATH=/work/repo" in joined
 
 
 # ---------- the whole lifecycle on a tiny repository, Docker faked ----------

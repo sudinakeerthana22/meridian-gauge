@@ -161,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     import yaml
     from coding_agent.loop import Limits
     from gateway import GatewayError, load_gateway
-    from sandbox import Settings, Task, load_answer_key, running_containers
+    from sandbox import SANDBOX_ENV, Settings, Task, load_answer_key, running_containers
 
     gateway = load_gateway(a.config)
     cfg = gateway.config
@@ -194,6 +194,12 @@ def main(argv: list[str] | None = None) -> int:
             task = Task.load(folder)
             tdir = run_dir / "tasks" / task.full_id
             key_path = tdir / "answer_key.json"
+            if key_path.exists() and load_answer_key(key_path).get("sandbox_env") != SANDBOX_ENV:
+                if any((tdir / "attempts").glob("*/result.json")):
+                    print(f"{task.full_id}: WARNING: its answer key and graded attempts come from an older "
+                          f"sandbox; use a new run name so every model is measured the same way")
+                else:
+                    key_path.unlink()  # nothing graded against it yet: rebuild it in the current sandbox
             if not key_path.exists():
                 print(f"{task.full_id}: building the answer key")
                 try:

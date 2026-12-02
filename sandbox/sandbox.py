@@ -27,6 +27,11 @@ from . import report
 
 LABEL = "gauge=1"          # every container we start carries it, so cleanup finds them all
 REPO_IN_CONTAINER = "/work/repo"
+# Bump when the container environment changes in a way that changes test results, so answer keys
+# built in an older environment are not mixed with new attempts (orchestrator checks it).
+# 2: PYTHONPATH=/work/repo, so a test that starts its own Python process (xarray's
+#    test_lazy_import) can import the repository's xarray, as in xarray's own CI.
+SANDBOX_ENV = 2
 
 
 # ---------- settings and tasks ----------
@@ -141,7 +146,7 @@ def docker_run_args(name: str, tree: Path, settings: Settings) -> list[str]:
             "--network", settings.network,
             "--memory", settings.memory, "--memory-swap", settings.memory,
             "--cpus", settings.cpus, "--pids-limit", "1024",
-            "--user", settings.docker_user(), "-e", "HOME=/tmp",
+            "--user", settings.docker_user(), "-e", "HOME=/tmp", "-e", f"PYTHONPATH={REPO_IN_CONTAINER}",
             "-v", f"{tree.resolve()}:{REPO_IN_CONTAINER}", "-w", REPO_IN_CONTAINER,
             settings.image, "sleep", "infinity"]
 
@@ -297,6 +302,7 @@ def write_answer_key(task: Task, key: report.AnswerKey, path: Path) -> dict:
         "keep_passing": key.keep_passing,
         "usable": key.usable,
         "problems": key.problems,
+        "sandbox_env": SANDBOX_ENV,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=1) + "\n")

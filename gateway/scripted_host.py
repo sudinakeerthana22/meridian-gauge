@@ -19,6 +19,8 @@ with the config's prices at 0 the cost is $0.
 from __future__ import annotations
 
 import json
+import time
+import os
 import re
 import subprocess
 import sys
@@ -95,6 +97,8 @@ class Script:
             "below come from the run folder.")}
 
     def reply(self, body: dict) -> dict:
+        if os.environ.get("SCRIPTED_DELAY"):  # seconds per step, to watch a run's progress in the console
+            time.sleep(float(os.environ["SCRIPTED_DELAY"]))
         messages = body.get("messages") or []
         system = next((m.get("content") or "" for m in messages if m.get("role") == "system"), "")
         tools = {t["function"]["name"] for t in body.get("tools") or [] if t.get("type") == "function"}
