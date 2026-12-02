@@ -11,8 +11,11 @@ pip install -q -r requirements.txt 'litellm[proxy]==1.111.1' || exit 1
 cp config.example.yaml config.yaml
 
 # Keys: typed here, hidden, kept only in this window. Nothing is saved to a file.
-if [ -z "$DEEPINFRA_API_KEY" ]; then read -r -s -p "DeepInfra API key (hidden; Enter to skip real models): " DEEPINFRA_API_KEY; echo; fi
-if [ -z "$GITHUB_PERSONAL_ACCESS_TOKEN" ]; then read -r -s -p "GitHub token (hidden; Enter to skip the GitHub MCP server): " GITHUB_PERSONAL_ACCESS_TOKEN; echo; fi
+# (Meridian Gauge.command asks for them itself and sets MERIDIAN_NO_PROMPT=1.)
+if [ -z "$MERIDIAN_NO_PROMPT" ]; then
+  if [ -z "$DEEPINFRA_API_KEY" ]; then read -r -s -p "DeepInfra API key (hidden; Enter to skip real models): " DEEPINFRA_API_KEY; echo; fi
+  if [ -z "$GITHUB_PERSONAL_ACCESS_TOKEN" ]; then read -r -s -p "GitHub token (hidden; Enter to skip the GitHub MCP server): " GITHUB_PERSONAL_ACCESS_TOKEN; echo; fi
+fi
 export DEEPINFRA_API_KEY="${DEEPINFRA_API_KEY:-none}" GITHUB_PERSONAL_ACCESS_TOKEN
 export LITELLM_MASTER_KEY="${LITELLM_MASTER_KEY:-sk-meridian-local-123}"
 
