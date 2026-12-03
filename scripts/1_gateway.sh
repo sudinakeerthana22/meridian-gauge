@@ -16,6 +16,12 @@ if [ -z "$MERIDIAN_NO_PROMPT" ]; then
   if [ -z "$DEEPINFRA_API_KEY" ]; then read -r -s -p "DeepInfra API key (hidden; Enter to skip real models): " DEEPINFRA_API_KEY; echo; fi
   if [ -z "$GITHUB_PERSONAL_ACCESS_TOKEN" ]; then read -r -s -p "GitHub token (hidden; Enter to skip the GitHub MCP server): " GITHUB_PERSONAL_ACCESS_TOKEN; echo; fi
 fi
+# A pasted key can carry invisible characters (a line ending, or the terminal's paste markers
+# ESC[200~ ... ESC[201~); the model host then refuses it ("Forbidden control character ... in
+# headers"). Keys never contain spaces or control characters, so remove them.
+clean_key() { printf '%s' "$1" | sed $'s/\x1b\\[20[01]~//g' | tr -d '[:space:][:cntrl:]'; }
+DEEPINFRA_API_KEY=$(clean_key "$DEEPINFRA_API_KEY")
+GITHUB_PERSONAL_ACCESS_TOKEN=$(clean_key "$GITHUB_PERSONAL_ACCESS_TOKEN")
 export DEEPINFRA_API_KEY="${DEEPINFRA_API_KEY:-none}" GITHUB_PERSONAL_ACCESS_TOKEN
 export LITELLM_MASTER_KEY="${LITELLM_MASTER_KEY:-sk-meridian-local-123}"
 
