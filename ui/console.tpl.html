@@ -634,6 +634,11 @@ async function liveRejoin(){
   if(!st.running) return;
   const sel=st.selection||selectionFromLog(st.log||[]);
   if(!sel.models.length) return;
+  // also show models that already have results in this run (their attempts are skipped, so the
+  // run itself does not name them), in the console's usual model order
+  const cells=(st.data&&st.data.cells)||{}, shown=new Set(sel.models);
+  for(const m of Object.keys(cells)) if(MK[m] && Object.keys(cells[m]||{}).length) shown.add(m);
+  sel.models=MODELS.map(m=>m.key).filter(k=>shown.has(k));
   S.cfg.run=st.run; S.tasks=new Set(sel.tasks); S.models=new Set(sel.models);
   S.run={...S.run,state:"running",live:true,t:0,end:1,plan:{},seen:new Set(),log:[],current:st.current,srv:st.log||[],secs:st.seconds||0,
     sel:new Set(sel.models.flatMap(m=>sel.tasks.map(t=>m+"|"+t)))};
