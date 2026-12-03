@@ -23,13 +23,14 @@ sandbox:
   test_timeout_seconds: 1200  # one full test run during the answer key or grading
 
 # Models the run uses, by name from the list below.
-run_models:                   # the four models for the final run (gpt-oss-20b stays defined: the
+run_models:                   # the five models for the final run (gpt-oss-20b stays defined: the
   - gpt-oss-120b              # task builder and reporter use it, and earlier runs used it)
   - gemma-4-31b
   - qwen3.8-27b
-  - qwen3.8-2.4t
+  - qwen3.8-max
+  - glm-5.3
 
-# All four are served by DeepInfra (pay per token). Prices are DeepInfra's, per 1M tokens,
+# All of them are served by DeepInfra (pay per token). Prices are DeepInfra's, per 1M tokens,
 # checked 2026-11-30: confirm them on each model's page before a paid run.
 # `model:` is DeepInfra's id; the name above it is ours (used in logs and results).
 # Optional price_cached_per_m: the price of input the host reads from its prompt cache (each step
@@ -42,24 +43,27 @@ models:
     api_key_env: DEEPINFRA_API_KEY
     price_in_per_m: 0.03
     price_out_per_m: 0.14
+    price_cached_per_m: 0.015
   gpt-oss-120b:
     model: openai/gpt-oss-120b
     base_url: https://api.deepinfra.com/v1/openai
     api_key_env: DEEPINFRA_API_KEY
     price_in_per_m: 0.037
     price_out_per_m: 0.17
+    price_cached_per_m: 0.019
   gemma-4-31b:
     model: google/gemma-4-31B-it        # DeepInfra serves this one in fp8: note it in the report
     base_url: https://api.deepinfra.com/v1/openai
     api_key_env: DEEPINFRA_API_KEY
-    price_in_per_m: 0.13
-    price_out_per_m: 0.38
+    price_in_per_m: 0.20
+    price_out_per_m: 0.40
   qwen3.8-27b:
     model: Qwen/Qwen3.8-27B
     base_url: https://api.deepinfra.com/v1/openai
     api_key_env: DEEPINFRA_API_KEY
     price_in_per_m: 0.15                # 25% off list ($0.20 / $2.50) at the time of writing
     price_out_per_m: 1.875
+    price_cached_per_m: 0.0375    # $0.05 list, 25% off like its other prices
     temperature: 0.6
   # Free stand-in for testing the whole flow without spending anything (gateway/scripted_host.py).
   # Start it with `python -m gateway.scripted_host config.yaml`, then use --models scripted.
@@ -67,13 +71,24 @@ models:
     base_url: http://127.0.0.1:8099/v1
     price_in_per_m: 0
     price_out_per_m: 0
-  # The big model: about $1.30-2.00 a task (the $2 cap stops an attempt). Served in fp4.
-  qwen3.8-2.4t:
-    model: Qwen/Qwen3.8-2.4T-A95B
+  # Trillion-class Qwen (2.4T MoE), hosted by DeepInfra as a Partner model. The open-weight
+  # Qwen3.8-2.4T-A95B is redirected to GLM-5.3 on DeepInfra (checked 2026-12-03).
+  qwen3.8-max:
+    model: Qwen/Qwen3.8-Max
     base_url: https://api.deepinfra.com/v1/openai
     api_key_env: DEEPINFRA_API_KEY
-    price_in_per_m: 1.80
-    price_out_per_m: 5.40
+    price_in_per_m: 1.65
+    price_out_per_m: 4.951
+    price_cached_per_m: 0.206
+  # GLM-5.3 (Z.ai, about 750B MoE, 40B active, open weights). Prices as billed on 2026-12-03
+  # (DeepInfra's promotional rate); the report shows DeepInfra's own cost next to ours.
+  glm-5.3:
+    model: zai-org/GLM-5.3
+    base_url: https://api.deepinfra.com/v1/openai
+    api_key_env: DEEPINFRA_API_KEY
+    price_in_per_m: 0.563
+    price_out_per_m: 2.50
+    price_cached_per_m: 0.125
 
 # Send every call through the LiteLLM proxy (gateway/README.md, "Going through LiteLLM").
 # Make the proxy's config from this file: python -m gateway.litellm_config config.yaml > litellm_config.yaml

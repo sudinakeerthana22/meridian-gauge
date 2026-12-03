@@ -72,7 +72,9 @@ Things to know:
 - DeepInfra serves Gemma 4 31B in fp8. Say so in the report.
 - Prices in `config.example.yaml` were checked on 2026-11-30. Confirm them on each model's
   DeepInfra page before a paid run, and use the standard ids (not `-turbo`, `:flex` or `-Ultra`).
-- The commented `qwen3.8-2.4t` entry is an optional big-model comparison at about $1 a task.
+- `qwen3.8-max` (Qwen3.8-Max, 2.4T, hosted by DeepInfra as a Partner model) is the big Qwen for the size
+  comparison with `qwen3.8-27b`. The open-weight `Qwen/Qwen3.8-2.4T-A95B` is not used: DeepInfra answers
+  it with GLM-5.3 (checked 2026-12-03). `glm-5.3` is in the run as its own model.
 
 ## Errors
 
