@@ -182,6 +182,16 @@ def live_progress(log: Path, attempt: str) -> dict:
     return {"steps": steps, "cost": round(cost, 6), "last_call": last}
 
 
+def result_folders(root: Path) -> list[Path]:
+    """Run folders that hold at least one graded attempt, oldest first."""
+    found = []
+    for run in root.glob("*/") if root.exists() else []:
+        results = list(run.glob("tasks/*/attempts/*/result.json"))
+        if results:
+            found.append((max(r.stat().st_mtime for r in results), run))
+    return [run for _, run in sorted(found)]
+
+
 def make_handler(runner: Runner, page: callable):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -250,14 +260,17 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m ui.serve", description=__doc__.splitlines()[0])
     p.add_argument("config", nargs="?", default="config.yaml")
     p.add_argument("--port", type=int, default=8765)
-    p.add_argument("--runs", nargs="+", help="run folders to show at start (default: the config's run_dir)")
+    p.add_argument("--runs", nargs="+", help="run folders to show (default: every run folder with results)")
     a = p.parse_args(argv)
     cfg_path = Path(a.config).resolve()
     cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
     runner = Runner(cfg, cfg_path)
-    runs = [Path(r) for r in (a.runs or [cfg.get("run_dir", "runs/run-01")])]
+    fixed = [Path(r) for r in a.runs] if a.runs else None
 
     def page() -> str:
+        # Every run folder with graded attempts, oldest first so a later result for the same task and
+        # model wins; looked up on each page load, so runs finished since show after a refresh.
+        runs = fixed or result_folders(ROOT / "runs")
         data = build_data(cfg, [r for r in runs if r.exists()], all_models=True)
         data["live"] = True
         return render(data)

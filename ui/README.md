@@ -12,6 +12,14 @@ open ui/console.html
 
 The reporter also writes it, next to the report: `<run_dir>/report/console.html`.
 
+## Earlier runs in the live console
+
+The live console (`python -m ui.serve`) loads every run folder in `runs/` that has graded
+attempts, so the Tasks step's **With results**, **Solved by ≥1** and **Solved by none** and the
+model cards' recorded results cover all your runs (a later result for the same task and model wins).
+Refresh the page to pick up runs finished since. The counts leave out the free `scripted` model,
+which applies the real fix. Pass `--runs runs/<name> ...` to show only some runs.
+
 ## Downloading the report
 
 The Report step has one **Download** menu: **Save as PDF** (prints only the report), **Report

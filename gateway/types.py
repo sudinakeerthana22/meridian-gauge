@@ -24,6 +24,8 @@ class ModelReply:
     tokens_cached: int = 0        # input tokens read from the host's prompt cache (part of tokens_in)
     tokens_reasoning: int = 0     # output tokens spent on hidden reasoning (part of tokens_out)
     finish_reason: str = ""       # "stop", "tool_calls", "length", ...
+    reasoning_estimated: bool = False  # tokens_reasoning worked out by us: the host gave no split
+    reasoning_text: str = ""      # the model's thinking, when the host sends it (never sent back)
 
 
 class EmptyReply(Exception):

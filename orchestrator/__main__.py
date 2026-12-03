@@ -75,6 +75,10 @@ def write_details(out: Path, task, model: str, client, gateway, limits, result,
     with open(out / "tools.jsonl", "w", encoding="utf-8") as fh:
         for u in result.tool_uses:
             fh.write(json.dumps(u) + "\n")
+    if result.reasoning:  # the model's thinking, per step, when the host sent it
+        with open(out / "reasoning.jsonl", "w", encoding="utf-8") as fh:
+            for r in result.reasoning:
+                fh.write(json.dumps(r) + "\n")
 
 
 def task_text(task, tdir: Path) -> tuple[str, str]:

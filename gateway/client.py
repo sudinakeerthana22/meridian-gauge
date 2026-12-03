@@ -92,6 +92,20 @@ def host_label(base_url: str, override: str | None = None) -> str:
     return parts[-2] if len(parts) >= 2 else (hostname or "unknown")
 
 
+def reasoning_text(msg) -> str:
+    """The model's thinking, if the host sent it: a separate field (reasoning_content, as DeepInfra
+    and vLLM send it, or reasoning) or <think>...</think> inside the text. Kept for reading only."""
+    extra = getattr(msg, "model_extra", None) or {}
+    for key in ("reasoning_content", "reasoning"):
+        v = getattr(msg, key, None) or extra.get(key)
+        if isinstance(v, str) and v.strip():
+            return v
+    content = msg.content or ""
+    if "<think>" in content and "</think>" in content:
+        return content.split("<think>", 1)[1].split("</think>", 1)[0]
+    return ""
+
+
 def _int(v) -> int:
     try:
         return int(v or 0)
@@ -210,11 +224,22 @@ class GatewayClient:
         usage = getattr(r, "usage", None)
         tin = getattr(usage, "prompt_tokens", 0) or 0
         tout = getattr(usage, "completion_tokens", 0) or 0
+        reported = _int(getattr(getattr(usage, "completion_tokens_details", None), "reasoning_tokens", 0))
+        thinking = reasoning_text(msg)
+        estimated = 0
+        if not reported and tout:
+            # The host billed the thinking as output but gave no split: output minus what we can see
+            # (the visible text and the tool calls), at about 4 characters a token.
+            visible = len(msg.content or "") + sum(len(c.name) + len(c.arguments) for c in calls)
+            gap = tout - round(visible / 4)
+            # only a clear gap counts: a few tokens either way is the rough 4-characters rule
+            estimated = gap if gap >= 50 and gap >= tout * 0.25 else 0
         extra = {
             "tokens_cached": _int(getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", 0)),
-            "tokens_reasoning": _int(getattr(getattr(usage, "completion_tokens_details", None),
-                                             "reasoning_tokens", 0)),
+            "tokens_reasoning": reported or estimated,
+            "reasoning_estimated": bool(estimated and not reported),
             "finish_reason": str(getattr(r.choices[0], "finish_reason", "") or ""),
+            "reasoning_text": thinking,
         }
         return message, calls, tin, tout, getattr(r, "model", "") or "", extra
 
@@ -242,7 +267,7 @@ class GatewayClient:
             "waited_seconds": round(waited, 3),
         }
         for k, v in (extra or {}).items():
-            if v:
+            if v and k != "reasoning_text":  # the thinking itself goes to the attempt's files, not this log
                 line[k] = v
         if self.attempt:
             line["attempt"] = self.attempt  # "<task> / <model>", set by the orchestrator

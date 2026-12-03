@@ -488,3 +488,36 @@ def test_the_check_names_tasks_whose_commits_the_local_copy_lacks(tmp_path, caps
     assert "1 of 2 need commits" in out and "newer" in out and "git fetch origin" in out
     (tmp_path / "tasks" / "xarray" / "newer" / "task.json").unlink()
     assert check_tasks({"repo_path": str(repo)}, root=tmp_path) is True
+
+
+def _one(item):
+    cfg = {**CONFIG, "budgets": {"max_retry_wait_seconds": 0}}
+    return Gateway(cfg).get_client("qwen3.8-27b", make_openai=factory([item]), sleep=no_sleep).chat(
+        [{"role": "user", "content": "x"}], [])
+
+
+def test_thinking_sent_separately_is_kept_but_not_sent_back():
+    r = reply(content="Fixing it.", model="qwen/qwen3.8-27b", tout=900)
+    r.choices[0].message.reasoning_content = "First I should read common.py..." * 40
+    got = _one(r)
+    assert got.reasoning_text.startswith("First I should read common.py")
+    assert "reasoning_content" not in got.message and got.message["content"] == "Fixing it."
+    assert got.reasoning_estimated and got.tokens_reasoning > 800   # host gave no split: estimated
+
+
+def test_a_reported_split_is_used_as_is():
+    r = reply(content="ok", model="qwen/qwen3.8-27b", tout=500)
+    r.usage.completion_tokens_details = NS(reasoning_tokens=420)
+    got = _one(r)
+    assert got.tokens_reasoning == 420 and not got.reasoning_estimated and got.reasoning_text == ""
+
+
+def test_no_reasoning_is_invented_for_a_plain_answer():
+    got = _one(reply(content="x" * 400, model="qwen/qwen3.8-27b", tout=105))   # ~100 tokens of visible text
+    assert got.tokens_reasoning == 0 and not got.reasoning_estimated
+
+
+def test_think_tags_inside_the_text_are_read():
+    from gateway.client import reasoning_text
+    assert reasoning_text(NS(content="<think>plan it</think>Done.", model_extra={})) == "plan it"
+    assert reasoning_text(NS(content="Done.", model_extra={"reasoning": "via extra"})) == "via extra"

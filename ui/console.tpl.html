@@ -97,6 +97,7 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset
 .seg button{white-space:nowrap;border:0;background:none;padding:6px 11px;cursor:pointer;font-size:13px;color:var(--ink-2)}
 .seg button+button{border-left:1px solid var(--line)}
 .seg button.on{background:var(--panel);color:var(--ink);font-weight:600}
+.seg button:disabled{color:var(--ink-3);cursor:default;opacity:.6}
 
 /* repository */
 .repo-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
@@ -334,7 +335,9 @@ const mins = s=>(s/60).toFixed(1)+" min";
 const cell = (m,t)=>DATA.cells[m]?.[t];
 const selTasks = ()=>ORDER.filter(t=>S.tasks.has(t));
 const selModels = ()=>MODELS.filter(m=>S.models.has(m.key)).map(m=>m.key);
-const solvedBy = t=>MODELS.filter(m=>!m.disabled && cell(m.key,t)?.s==="passed").length;
+// Real models only: the scripted stand-in applies the real fix, so it "solves" everything.
+const REAL = ()=>MODELS.filter(m=>!m.disabled && m.key!=="scripted");
+const solvedBy = t=>REAL().filter(m=>cell(m.key,t)?.s==="passed").length;
 function toast(msg){ const el=$("#toast"); el.textContent=msg; el.hidden=false; clearTimeout(toast.t); toast.t=setTimeout(()=>el.hidden=true,2600); }
 function copy(text, label){
   const ok=()=>toast(label||"Copied");
@@ -489,7 +492,7 @@ function bindRepo(){
 /* ---------- step: tasks ---------- */
 const PRESETS = [
   {id:"all", t:"All "+TASKS.length, f:()=>true},
-  {id:"done", t:"With results", f:t=>MODELS.some(m=>cell(m.key,t))},
+  {id:"done", t:"With results", f:t=>REAL().some(m=>cell(m.key,t))},
   {id:"solved", t:"Solved by ≥1", f:t=>solvedBy(t)>0},
   {id:"none", t:"Solved by none", f:t=>solvedBy(t)===0},
 ];
@@ -497,12 +500,13 @@ function viewTasks(){
   const q=S.query.toLowerCase();
   const rows=ORDER.filter(t=>!q||t.includes(q)||TK[t].title.toLowerCase().includes(q));
   const preset=PRESETS.find(p=>{const want=ORDER.filter(p.f); return want.length===S.tasks.size && want.every(t=>S.tasks.has(t));});
-  const order=MODELS.filter(m=>!m.disabled);
+  const order=REAL();
   return `<div class="panel-head"><div><div class="eyebrow">Step 2</div><h2>Pick the tasks</h2>
     <p>Each task is one merged change. The model gets the task text (task.md) only; the hidden tests decide pass or fail.</p></div></div>
   <div class="panel-body">
     <div class="toolbar">
-      <div class="seg" role="group" aria-label="Presets">${PRESETS.map(p=>`<button data-preset="${p.id}" class="${preset?.id===p.id?"on":""}">${p.t}</button>`).join("")}</div>
+      <div class="seg" role="group" aria-label="Presets">${PRESETS.map(p=>{const n=ORDER.filter(p.f).length;
+        return `<button data-preset="${p.id}" class="${preset?.id===p.id&&n?"on":""}" ${n?"":"disabled"} title="${n?`${n} task${n===1?"":"s"}`:"No task matches yet: results appear here after a run"}">${p.id==="all"?p.t:`${p.t} (${n})`}</button>`;}).join("")}</div>
       <input class="input" id="taskQuery" type="search" placeholder="Search id or title" value="${esc(S.query)}" autocomplete="off">
       <span class="dim num" style="font-size:13px">${S.tasks.size} selected</span>
     </div>

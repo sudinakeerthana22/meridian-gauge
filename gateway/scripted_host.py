@@ -110,6 +110,10 @@ class Script:
             message = self.reporter(messages)
         prompt_chars = sum(len(json.dumps(m)) for m in messages)
         out_chars = len(json.dumps(message))
+        if os.environ.get("SCRIPTED_REASONING"):  # act like a thinking model: thinking sent separately,
+            thought = "Thinking about the next step before acting. " * 30   # billed as output, no split
+            message = {**message, "reasoning_content": thought}
+            out_chars += len(thought)
         return {"id": "scripted", "object": "chat.completion", "created": 0,
                 "model": body.get("model", "scripted"),
                 "choices": [{"index": 0, "message": message,

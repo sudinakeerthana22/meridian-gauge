@@ -13,7 +13,7 @@ report on**, for example `zip -r final-4models.zip runs/final-4models -x '*/sand
 | `manifest.json` | One entry per orchestrator session (a run continued after a stop adds one): start/end time, status (`finished`, `stopped`), tasks with commits and hidden-test counts, models with API id, host URL, prices and temperature, budgets, sandbox settings, grading path (MCP or in process), and the environment: Meridian Gauge commit and whether it had uncommitted changes, xarray checkout HEAD, sandbox image name and id, Docker, Python and package versions (LiteLLM, openai, mcp, ruff). At the end: attempts graded, solved, cost. |
 | `config.yaml` | The config the orchestrator used (and `config.ui.yaml` for runs started from the console). |
 | `summary.json` | One line per attempt: solved, ended, cost, minutes. Errors for attempts that failed to run. |
-| `gateway_calls.jsonl` | Every model call (time, model asked and served, host, ok, tokens in/out, cached and reasoning tokens, finish reason, cost, seconds, rate-limit wait, error, and `attempt`: which task / model it belongs to) and every MCP tool call (agent, server, tool, allowed, ok, seconds). |
+| `gateway_calls.jsonl` | Every model call (time, model asked and served, host, ok, tokens in/out, cached and reasoning tokens (`reasoning_estimated` when the host gave no split and we worked it out as billed output minus the visible text and tool calls), finish reason, cost, seconds, rate-limit wait, error, and `attempt`: which task / model it belongs to) and every MCP tool call (agent, server, tool, allowed, ok, seconds). |
 | `ui_run.log` | The pipeline's output, for runs started from the console. |
 | `tasks/<task>/answer_key.json` | Hidden tests and the existing tests that must keep passing. |
 
@@ -24,6 +24,7 @@ report on**, for example `zip -r final-4models.zip runs/final-4models -x '*/sand
 | `attempt.json` | The shared format: model asked/served, host, ended (`finished`, `step_limit`, `time_limit`, `cost_cap`, `error`), steps, minutes, tokens in/out, cost. |
 | `details.json` | Everything else about the attempt: task commit and parent, model config and the prices used, budgets, where the task text came from, start/end time, error, the model's finish summary, model time vs tool time, rate-limit waiting, cached and reasoning tokens, tool use by tool, failed tool runs, test runs by the model, nudges, finish reasons. |
 | `calls.jsonl` | One line per model call: step, time, tokens (in, out, cached, reasoning), cost, seconds, wait, finish reason, model served, tools it asked for, length of its text. Failed calls too. |
+| `reasoning.jsonl` | The model's thinking, one line per step (`step`, `text`), when the host sends it separately (for example DeepInfra's `reasoning_content`). Kept for reading only: it is never sent back to the model. Absent when the model sent none. |
 | `tools.jsonl` | One line per tool run: step, tool, seconds, file path or command, exit code, timeout, whether it ran pytest, output length, error. |
 | `transcript.jsonl` | The whole conversation, exactly as the model saw it. |
 | `task.md` | The exact task text the model was given. |
