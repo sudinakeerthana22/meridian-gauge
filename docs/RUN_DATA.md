@@ -47,6 +47,20 @@ Starting the same run name again moves each such attempt, with all its files, to
 list every lost attempt and every earlier try with what it cost. `summary.json` marks them with
 `infrastructure_failure`.
 
+### Which model answered, and the host's own cost
+
+Through LiteLLM, every request asks the proxy to pass on the model name the host put in its
+reply (by default LiteLLM replaces it with its own name for the model, which hid DeepInfra
+answering requests for Qwen3.8-2.4T with GLM-5.3 in Dec 2026). A reply from a different model
+stops the attempt (`WrongModelError`); the attempt counts as a hosting failure, not the model's.
+A reply that names only the proxy's alias is accepted and marked `served_unverified`.
+
+When the host says what it charged (DeepInfra: `usage.estimated_cost`), each call records it as
+`cost_host`, next to our `cost_usd`; `details.json` has `cost_host_usd`, `calls_without_host_cost`,
+`models_served` and `calls_served_unverified`. The report's "Model and cost check" table and its
+Data warnings compare the two per model (a gap over 10% is flagged). The cost cap still uses
+`cost_usd`, worked out from the config prices.
+
 ### Cost
 
 `cost_usd` is charged per call: input at `price_in_per_m`, output at `price_out_per_m`, and, when

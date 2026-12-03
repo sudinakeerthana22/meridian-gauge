@@ -83,6 +83,12 @@ class AttemptResult:
             "reasoning_estimated": any(c.get("reasoning_estimated") for c in self.calls),
             "reasoning_steps_with_text": len(self.reasoning),
             "cost_usd": round(self.cost_usd, 6),
+            # the host's own figures, to check ours against (None: the host did not report cost)
+            "cost_host_usd": (round(sum(c["cost_host"] for c in self.calls if c.get("cost_host") is not None), 6)
+                              if any(c.get("cost_host") is not None for c in self.calls) else None),
+            "calls_without_host_cost": sum(1 for c in self.calls if c.get("ok") and c.get("cost_host") is None),
+            "models_served": sorted({c["model_served"] for c in self.calls if c.get("model_served")}),
+            "calls_served_unverified": sum(1 for c in self.calls if c.get("served_unverified")),
             "tool_counts": by_tool,
             "tool_errors": sum(1 for u in self.tool_uses if u.get("error")),
             "test_runs": sum(1 for u in self.tool_uses if u.get("runs_tests")),
@@ -179,6 +185,8 @@ def run_attempt(task_md: str, sandbox: Sandbox, client: ModelClient, limits: Lim
             "waited_seconds": round(float(getattr(reply, "waited_seconds", 0) or 0), 3),
             "finish_reason": getattr(reply, "finish_reason", "") or "",
             "model_served": reply.model_served,
+            "served_unverified": bool(getattr(reply, "served_unverified", False)),
+            "cost_host": getattr(reply, "cost_host", None),
             "tools": [c.name for c in reply.tool_calls],
             "text_chars": len(reply.message.get("content") or ""),
         })

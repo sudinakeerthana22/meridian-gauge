@@ -15,7 +15,8 @@ from pathlib import Path
 # The agent records the error as "<ExceptionName>: <message>". These come from the host, after the
 # gateway's own retries; anything else (a wrong model answering, a bug) is not the host's fault.
 HOST_ERRORS = ("HostError", "APITimeoutError", "APIConnectionError", "InternalServerError",
-               "ServiceUnavailableError", "RateLimitError", "Timeout")
+               "ServiceUnavailableError", "RateLimitError", "Timeout",
+               "WrongModelError")   # the host answered with a different model than asked for
 FAILED_DIR = "failed_attempts"   # tasks/<task>/failed_attempts/<model>-<n>/: earlier tries, kept
 
 

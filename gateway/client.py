@@ -66,6 +66,13 @@ class GatewayReply(ModelReply):
 
 # ---------- helpers ----------
 
+def _float(value) -> float | None:
+    try:
+        return None if value is None else float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def normalize_model_name(name: str) -> str:
     """Make two spellings of the same model comparable.
 
@@ -127,6 +134,12 @@ def price(tokens_in: int, tokens_out: int, price_in_per_m: float, price_out_per_
 
 # ---------- the client ----------
 
+# Asks the LiteLLM proxy to pass on the model name the host put in its reply. By default the
+# proxy replaces it with its own name for the model, which hid a host serving a different model
+# (DeepInfra answered requests for Qwen3.8-2.4T with GLM-5.3, Dec 2026).
+RAW_MODEL_NAME = {"metadata": {"_complexity_router_return_raw_model_name": True}}
+
+
 class GatewayClient:
     """Talks to one model through any OpenAI-compatible address: a host directly, or the
     LiteLLM proxy. `cfg` is the model's entry under models: in config.yaml."""
@@ -158,11 +171,12 @@ class GatewayClient:
         self.waited_seconds = 0.0  # total over the client's life; the agent subtracts it from its time limit
         self.attempt = ""          # "<task> / <model>"; the orchestrator sets it so each log line names its attempt
 
-        # Names a reply may carry. Through the proxy, the served name can be either the model's
-        # own id or the proxy's alias (the config name); anything else is a different model.
+        # The name a reply must carry: the model's own id. Through the proxy we ask for the host's
+        # name (RAW_MODEL_NAME); a reply that still carries the proxy's alias did not tell us
+        # which model answered, so it is accepted but marked unverified.
+        self._via_proxy = bool(endpoint_url)
         self._accepted = {normalize_model_name(self.api_model)}
-        if endpoint_url:
-            self._accepted.add(normalize_model_name(self.request_model))
+        self._alias = normalize_model_name(self.request_model) if endpoint_url else None
 
         if make_openai is None:
             from openai import OpenAI  # imported here so tests do not need the package
@@ -197,22 +211,23 @@ class GatewayClient:
             raise err from e
 
         seconds = max(self._clock() - started - waited_this_call, 0.0)
-        unverified = not served
-        if served and normalize_model_name(served) not in self._accepted:
+        unverified = not served or (normalize_model_name(served) == self._alias
+                                    and self._alias not in self._accepted)
+        cost = price(tin, tout, self.price_in_per_m, self.price_out_per_m,
+                     extra.get("tokens_cached", 0), self.price_cached_per_m)
+        if served and not unverified and normalize_model_name(served) not in self._accepted:
             err = WrongModelError(
                 f"asked {self.host} for '{self.api_model}' (config name '{self.model_name}') "
                 f"but '{served}' answered; the reply was rejected")
+            # the host still charged for it: keep the tokens and both costs on record
             self._log(ok=False, seconds=seconds, waited=waited_this_call, served=served,
-                      tokens_in=tin, tokens_out=tout, error=str(err))
+                      tokens_in=tin, tokens_out=tout, cost=cost, error=str(err), extra=extra)
             raise err
-
-        cost = price(tin, tout, self.price_in_per_m, self.price_out_per_m,
-                     extra.get("tokens_cached", 0), self.price_cached_per_m)
         self._log(ok=True, seconds=seconds, waited=waited_this_call, served=served,
                   tokens_in=tin, tokens_out=tout, cost=cost, unverified=unverified, extra=extra)
         return GatewayReply(message=message, tool_calls=calls, tokens_in=tin, tokens_out=tout,
                             cost_usd=cost, model_served=served, seconds=seconds,
-                            waited_seconds=waited_this_call, **extra)
+                            waited_seconds=waited_this_call, served_unverified=unverified, **extra)
 
     # -- internals --
     def _request(self, messages: list[dict], tools: list[dict]):
@@ -221,6 +236,8 @@ class GatewayClient:
             kwargs["tools"] = tools
         if self.temperature is not None:
             kwargs["temperature"] = self.temperature
+        if self._via_proxy:
+            kwargs["extra_body"] = RAW_MODEL_NAME
         r = self._client.chat.completions.create(**kwargs)
         if not r.choices:
             raise EmptyReply("the host sent no reply")
@@ -248,6 +265,8 @@ class GatewayClient:
             estimated = gap if gap >= 50 and gap >= tout * 0.25 else 0
         extra = {
             "tokens_cached": _int(getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", 0)),
+            # what the host says it charged for this call (DeepInfra: usage.estimated_cost)
+            "cost_host": _float(getattr(usage, "estimated_cost", None)),
             "tokens_reasoning": reported or estimated,
             "reasoning_estimated": bool(estimated and not reported),
             "finish_reason": str(getattr(r.choices[0], "finish_reason", "") or ""),
@@ -279,7 +298,7 @@ class GatewayClient:
             "waited_seconds": round(waited, 3),
         }
         for k, v in (extra or {}).items():
-            if v and k != "reasoning_text":  # the thinking itself goes to the attempt's files, not this log
+            if (v or (k == "cost_host" and v is not None)) and k != "reasoning_text":  # the thinking itself goes to the attempt's files, not this log
                 line[k] = v
         if self.attempt:
             line["attempt"] = self.attempt  # "<task> / <model>", set by the orchestrator

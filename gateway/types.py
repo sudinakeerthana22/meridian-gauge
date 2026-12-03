@@ -26,6 +26,8 @@ class ModelReply:
     finish_reason: str = ""       # "stop", "tool_calls", "length", ...
     reasoning_estimated: bool = False  # tokens_reasoning worked out by us: the host gave no split
     reasoning_text: str = ""      # the model's thinking, when the host sends it (never sent back)
+    cost_host: float | None = None   # what the host says it charged (None: the host does not say)
+    served_unverified: bool = False  # the reply did not say which model answered
 
 
 class EmptyReply(Exception):
