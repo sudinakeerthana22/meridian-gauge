@@ -113,8 +113,16 @@ def _int(v) -> int:
         return 0
 
 
-def price(tokens_in: int, tokens_out: int, price_in_per_m: float, price_out_per_m: float) -> float:
-    return (tokens_in * price_in_per_m + tokens_out * price_out_per_m) / 1_000_000
+def price(tokens_in: int, tokens_out: int, price_in_per_m: float, price_out_per_m: float,
+          tokens_cached: int = 0, price_cached_per_m: float | None = None) -> float:
+    """Cost of one call. tokens_cached is the part of tokens_in the host read from its prompt
+    cache; with a cached price in the config it is charged at that rate, as the host bills it.
+    Without one, all input is charged at the input price (as before)."""
+    if price_cached_per_m is None or not tokens_cached:
+        return (tokens_in * price_in_per_m + tokens_out * price_out_per_m) / 1_000_000
+    cached = min(tokens_cached, tokens_in)
+    return ((tokens_in - cached) * price_in_per_m + cached * price_cached_per_m
+            + tokens_out * price_out_per_m) / 1_000_000
 
 
 # ---------- the client ----------
@@ -124,7 +132,7 @@ class GatewayClient:
     LiteLLM proxy. `cfg` is the model's entry under models: in config.yaml."""
 
     def __init__(self, name: str, cfg: dict, api_key: str, *, endpoint_url: str | None = None,
-                 request_model: str | None = None, request_timeout: float = 600,
+                 request_model: str | None = None, request_timeout: float = 900,
                  retry_wait_seconds: float = 300, log_path: str | Path | None = None,
                  on_retry: Callable[[Exception, float], None] | None = None,
                  sleep: Callable[[float], None] = time.sleep,
@@ -138,6 +146,8 @@ class GatewayClient:
         self.host = host_label(self.base_url, cfg.get("host")) if self.base_url or cfg.get("host") else "litellm"
         self.price_in_per_m = float(cfg.get("price_in_per_m", 0) or 0)
         self.price_out_per_m = float(cfg.get("price_out_per_m", 0) or 0)
+        cached = cfg.get("price_cached_per_m")
+        self.price_cached_per_m = None if cached is None else float(cached)
         self.temperature = cfg.get("temperature")
         self.retry_wait_seconds = retry_wait_seconds
         self.log_path = Path(log_path) if log_path else None
@@ -160,6 +170,7 @@ class GatewayClient:
         # Retries are done by call_with_retries, which waits longer than the library would.
         self._client = make_openai(base_url=self.endpoint_url, api_key=api_key or "none",
                                    timeout=request_timeout, max_retries=0)
+        self.request_timeout = request_timeout
 
     # -- the one method callers use --
     def chat(self, messages: list[dict], tools: list[dict]) -> GatewayReply:
@@ -195,7 +206,8 @@ class GatewayClient:
                       tokens_in=tin, tokens_out=tout, error=str(err))
             raise err
 
-        cost = price(tin, tout, self.price_in_per_m, self.price_out_per_m)
+        cost = price(tin, tout, self.price_in_per_m, self.price_out_per_m,
+                     extra.get("tokens_cached", 0), self.price_cached_per_m)
         self._log(ok=True, seconds=seconds, waited=waited_this_call, served=served,
                   tokens_in=tin, tokens_out=tout, cost=cost, unverified=unverified, extra=extra)
         return GatewayReply(message=message, tool_calls=calls, tokens_in=tin, tokens_out=tout,

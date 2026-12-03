@@ -38,6 +38,9 @@ def load_dotenv(path: str | Path = ".env") -> None:
             os.environ[key] = value
 
 
+REQUEST_TIMEOUT_SECONDS = 900  # 15 minutes per model call
+
+
 class Gateway:
     """Built from config.yaml. If the config has a `proxy:` section, every call goes through the
     LiteLLM proxy at its base_url; otherwise each model's own base_url is called directly."""
@@ -48,6 +51,10 @@ class Gateway:
         self.proxy: dict = config.get("proxy") or {}
         budgets = config.get("budgets") or {}
         self.retry_wait_seconds = float(budgets.get("max_retry_wait_seconds", 300))
+        # How long one model call may take before it is given up (a long thinking step on a busy
+        # host). A timed-out call is not retried: the host may already have charged for it;
+        # the orchestrator runs the whole attempt again instead (orchestrator/infra.py).
+        self.request_timeout = float(budgets.get("request_timeout_seconds", REQUEST_TIMEOUT_SECONDS))
         run_dir = config.get("run_dir")
         self.log_path = Path(run_dir) / "gateway_calls.jsonl" if run_dir else None
 
@@ -62,7 +69,10 @@ class Gateway:
                 f"no model called '{name}' in the config. Valid names: {', '.join(self.names())}")
         cfg = self.models[name]
 
-        options = {"retry_wait_seconds": self.retry_wait_seconds, "log_path": self.log_path}
+        options = {"retry_wait_seconds": self.retry_wait_seconds, "log_path": self.log_path,
+                   # through LiteLLM, wait a little longer than LiteLLM waits for the host, so its
+                   # error (not our own timeout) is what we see
+                   "request_timeout": self.request_timeout + (60 if self.proxy else 0)}
         if self.proxy:
             # Through LiteLLM: one address and one key for every model; the proxy holds the
             # host keys. LiteLLM's model_name is the config name (see gateway/litellm_config.py).

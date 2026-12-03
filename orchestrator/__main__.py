@@ -65,6 +65,8 @@ def write_details(out: Path, task, model: str, client, gateway, limits, result,
         "model": model, "model_config": spec,           # api id, host url, prices, temperature
         "host": client.host, "model_served": result.model_served,
         "price_in_per_m": spec.get("price_in_per_m"), "price_out_per_m": spec.get("price_out_per_m"),
+        "price_cached_per_m": spec.get("price_cached_per_m"),
+        "cost_uses_cached_price": True,   # cost_usd already charges cached input at its own rate
         "limits": asdict(limits), "task_source": task_source,
         **result.details(),
     }
@@ -187,6 +189,7 @@ def main(argv: list[str] | None = None) -> int:
         p.error(str(e))
     print(f"{len(folders)} task(s) x {len(models)} model(s) -> {run_dir}; grading {grader.how}")
     from orchestrator.manifest import start_session, end_session
+    from orchestrator.infra import infrastructure_failure, set_aside
     session = start_session(run_dir, cfg, a.config, folders, models, settings, grader.how)
 
     summary_path = run_dir / "summary.json"
@@ -221,6 +224,10 @@ def main(argv: list[str] | None = None) -> int:
             for model in models:
                 out = tdir / "attempts" / model
                 label = f"{task.full_id} / {model}"
+                if (out / "result.json").exists() and infrastructure_failure(out):
+                    kept = set_aside(out)   # lost to the host, not the model: run it again
+                    print(f"{label}: the last try was lost to a hosting error; running it again "
+                          f"(the earlier try is kept in {kept.relative_to(run_dir)})")
                 if (out / "result.json").exists():
                     print(f"{label}: done already, skipping")
                     r = json.loads((out / "result.json").read_text())
@@ -237,8 +244,12 @@ def main(argv: list[str] | None = None) -> int:
                         continue
                     print(f"    grade: hidden {r['hidden_tests']['passed']}/{r['hidden_tests']['total']}, "
                           f"solved={r['solved_strict']}")
+                    if infrastructure_failure(out):
+                        print("    the host failed (not the model): this attempt is not counted, and "
+                              "runs again when this run is started again")
                 att = json.loads((out / "attempt.json").read_text()) if (out / "attempt.json").exists() else {}
-                summary[label] = {"solved_strict": r["solved_strict"],
+                summary[label] = {"infrastructure_failure": infrastructure_failure(out),
+                                  "solved_strict": r["solved_strict"],
                                   "solved_wording_ignored": r["solved_wording_ignored"],
                                   "ended": att.get("ended"), "cost_usd": att.get("cost_usd"),
                                   "minutes": att.get("minutes")}
@@ -248,10 +259,15 @@ def main(argv: list[str] | None = None) -> int:
         end_session(run_dir, session, "stopped", summary)
         return 130
 
-    done = [v for v in summary.values() if "solved_strict" in v]
-    cost = sum(v.get("cost_usd") or 0 for v in done)
+    graded = [v for v in summary.values() if "solved_strict" in v]
+    done = [v for v in graded if not v.get("infrastructure_failure")]
+    lost = len(graded) - len(done)
+    cost = sum(v.get("cost_usd") or 0 for v in graded)
     print(f"\nFinished in {(time.monotonic() - t0) / 60:.1f} min: {sum(v['solved_strict'] for v in done)}"
           f"/{len(done)} solved, ${cost:.4f} spent, {failures} failed this time. See {summary_path}")
+    if lost:
+        print(f"{lost} attempt(s) lost to hosting errors are not counted; start this run again (same run "
+              f"name) to run them again.")
     left = running_containers()
     end_session(run_dir, session, "finished", summary, failures=failures)
     if left:

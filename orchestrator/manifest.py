@@ -91,5 +91,6 @@ def end_session(run_dir: Path, session: dict, status: str, summary: dict, failur
             done = [v for v in summary.values() if "solved_strict" in v]
             s.update(finished_at=_now(), status=status, failures=failures,
                      attempts_graded=len(done), solved=sum(bool(v["solved_strict"]) for v in done),
-                     cost_usd=round(sum(v.get("cost_usd") or 0 for v in done), 6))
+                     cost_usd=round(sum(v.get("cost_usd") or 0 for v in done), 6),
+                     infrastructure_failures=sum(1 for v in done if v.get("infrastructure_failure")))
     path.write_text(json.dumps(manifest, indent=1) + "\n")
