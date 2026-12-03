@@ -27,6 +27,7 @@ def collect(run: Path, cfg: dict | None = None) -> list[dict]:
     """One row per attempt that has a result.json. With the config, also each attempt's quality
     and performance indicators (mcp_servers/indicators.py: not scored)."""
     from .indicators import for_attempt
+    from orchestrator.infra import infrastructure_failure
 
     repo = Path((cfg or {}).get("repo_path", "../xarray"))
     rows = []
@@ -50,6 +51,8 @@ def collect(run: Path, cfg: dict | None = None) -> list[dict]:
             "tokens_out": attempt.get("tokens_out", 0),
             "cost_usd": attempt.get("cost_usd", 0.0),
             "host": attempt.get("host", ""),
+            # lost to the model host, not the model: kept, not counted, re-run (orchestrator/infra.py)
+            "infrastructure_failure": infrastructure_failure(folder),
         })
         if cfg is not None:
             tid = rows[-1]["task_id"].split("-", 1)[-1]
@@ -64,7 +67,15 @@ def collect(run: Path, cfg: dict | None = None) -> list[dict]:
 
 
 def summarize(rows: list[dict]) -> dict:
+    """Per model and per task. Attempts lost to a hosting error are not counted as the model's
+    attempts (rates, averages); they are counted on their own, and their cost is in the total."""
+    all_rows, rows = rows, [r for r in rows if not r.get("infrastructure_failure")]
+    lost = [r for r in all_rows if r.get("infrastructure_failure")]
     models: dict[str, dict] = {}
+    for r in all_rows:
+        models.setdefault(r["model"], {"attempts": 0, "solved_strict": 0, "solved_wording_ignored": 0,
+                                       "cost_usd": 0.0, "minutes": 0.0, "steps": 0,
+                                       "tokens_in": 0, "tokens_out": 0, "ended": {}})
     for r in rows:
         m = models.setdefault(r["model"], {"attempts": 0, "solved_strict": 0, "solved_wording_ignored": 0,
                                            "cost_usd": 0.0, "minutes": 0.0, "steps": 0,
@@ -78,24 +89,56 @@ def summarize(rows: list[dict]) -> dict:
         m["tokens_in"] += r["tokens_in"] or 0
         m["tokens_out"] += r["tokens_out"] or 0
         m["ended"][r["ended"]] = m["ended"].get(r["ended"], 0) + 1
-    for m in models.values():
+    for name, m in models.items():
         n = m["attempts"]
-        m["solve_rate"] = round(m["solved_strict"] / n, 3)
-        m["solve_rate_wording_ignored"] = round(m["solved_wording_ignored"] / n, 3)
+        mine = [r for r in lost if r["model"] == name]
+        m["infrastructure_failures"] = len(mine)
+        m["infrastructure_cost_usd"] = round(sum(r["cost_usd"] or 0 for r in mine), 6)
+        m["solve_rate"] = round(m["solved_strict"] / n, 3) if n else 0
+        m["solve_rate_wording_ignored"] = round(m["solved_wording_ignored"] / n, 3) if n else 0
         m["cost_usd"] = round(m["cost_usd"], 6)
-        m["cost_per_task"] = round(m["cost_usd"] / n, 6)
+        m["cost_per_task"] = round(m["cost_usd"] / n, 6) if n else 0
         m["cost_per_solved"] = round(m["cost_usd"] / m["solved_strict"], 6) if m["solved_strict"] else None
-        m["avg_minutes"] = round(m["minutes"] / n, 2)
-        m["avg_steps"] = round(m["steps"] / n, 1)
+        m["avg_minutes"] = round(m["minutes"] / n, 2) if n else 0
+        m["avg_steps"] = round(m["steps"] / n, 1) if n else 0
         del m["minutes"], m["steps"]
     for name, m in models.items():
         m["indicators"] = indicator_summary([r for r in rows if r["model"] == name])
     tasks: dict[str, dict] = {}
-    for r in rows:
-        tasks.setdefault(r["task_id"], {})[r["model"]] = "solved" if r["solved_strict"] else (
+    for r in all_rows:
+        tasks.setdefault(r["task_id"], {})[r["model"]] = (
+            INFRA_LABEL if r.get("infrastructure_failure") else "solved" if r["solved_strict"] else
             "wording only" if r["solved_wording_ignored"] else "not solved")
-    return {"attempts": len(rows), "models": models, "tasks": tasks,
-            "total_cost_usd": round(sum(r["cost_usd"] or 0 for r in rows), 6)}
+    return {"attempts": len(rows), "infrastructure_failures": len(lost), "models": models, "tasks": tasks,
+            "total_cost_usd": round(sum(r["cost_usd"] or 0 for r in all_rows), 6)}
+
+
+INFRA_LABEL = "infrastructure: needs a re-run"
+
+
+def _lost_note(s: dict) -> str:
+    n = s.get("infrastructure_failures") or 0
+    return (f" {n} more attempt{'s were' if n > 1 else ' was'} lost to hosting errors and "
+            f"{'are' if n > 1 else 'is'} not counted (see Data warnings).") if n else ""
+
+
+def infra_warnings(run: Path) -> list[str]:
+    """Attempts lost to the host, and earlier tries that were run again, with what they cost."""
+    from orchestrator.infra import earlier_failures, infrastructure_failure
+    out = []
+    for folder in sorted(run.glob("tasks/*/attempts/*")):
+        if folder.is_dir() and infrastructure_failure(folder):
+            cost = (json.loads((folder / "attempt.json").read_text()).get("cost_usd") or 0)
+            out.append(f"{folder.parent.parent.name} / {folder.name}: lost to a hosting error, not counted "
+                       f"as the model's (${cost:.4f}). Start this run again (same run name) to re-run it.")
+    earlier = earlier_failures(run)
+    out += [f"{f['task_id']} / {f['model']}: re-run after a hosting error; the earlier try cost "
+            f"${f['cost_usd']:.4f} ({f['steps']} steps; {(f['error'] or 'error not recorded')[:110]}) and is kept "
+            f"in {Path(f['folder']).relative_to(run)}" for f in earlier]
+    if earlier:
+        out.append(f"Earlier tries lost to hosting errors cost ${sum(f['cost_usd'] for f in earlier):.4f} "
+                   f"in all; this is not in the attempts' costs above.")
+    return out
 
 
 def _mean(xs):
@@ -181,6 +224,7 @@ def review(run: Path, cfg: dict | None = None) -> dict:
             warnings.append(f"baseline model {baseline!r} has no attempts in this run; no savings shown")
             baseline = None
         s = review_summarize(rows, baseline)
+        warnings = warnings + infra_warnings(run)
         return {
             "baseline": baseline,
             "models": {n: {"outcomes": m["failures"], "cost_records": m["cost_records"],
@@ -193,7 +237,15 @@ def review(run: Path, cfg: dict | None = None) -> dict:
         }
     except Exception as e:  # noqa: BLE001 - the main report must still be written
         return {"baseline": None, "models": {}, "savings": {}, "limitations": [INDICATOR_NOTE],
-                "dropped_tasks": [], "warnings": [f"review checks could not run: {type(e).__name__}: {e}"]}
+                "dropped_tasks": [], "warnings": [f"review checks could not run: {type(e).__name__}: {e}"]
+                + _safe_infra_warnings(run)}
+
+
+def _safe_infra_warnings(run: Path) -> list[str]:
+    try:
+        return infra_warnings(run)
+    except Exception as e:  # noqa: BLE001
+        return [f"hosting-error check could not run: {type(e).__name__}: {e}"]
 
 
 def _pct(v) -> str:
@@ -271,7 +323,7 @@ def review_html(rv: dict) -> str:
 
 def render_markdown(s: dict, summary_text: str, when: str) -> str:
     lines = [f"# Meridian Gauge results", "", f"Generated {when}. {s['attempts']} attempts, "
-             f"${s['total_cost_usd']:.4f} in total.", ""]
+             f"${s['total_cost_usd']:.4f} in total.{_lost_note(s)}", ""]
     if summary_text:
         lines += ["## Summary", "", summary_text.strip(), ""]
     lines += ["## By model", "",
@@ -341,7 +393,7 @@ th{{background:#f4f4f6}} .solved{{background:#e3f4e6}} .not-solved{{background:#
 .charts svg{{display:block;margin:1rem 0}}
 </style></head><body>
 <h1>Meridian Gauge results</h1>
-<p>Generated {html.escape(when)}. {s['attempts']} attempts, ${s['total_cost_usd']:.4f} in total.</p>
+<p>Generated {html.escape(when)}. {s['attempts']} attempts, ${s['total_cost_usd']:.4f} in total.{html.escape(_lost_note(s))}</p>
 {summary}
 <h2>By model</h2>
 <table><tr><th>Model</th><th>Solved</th><th>Solved (wording ignored)</th><th>Cost</th><th>Cost per task</th><th>Avg minutes</th><th>Avg steps</th></tr>{rows}</table>

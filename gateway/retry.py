@@ -22,10 +22,16 @@ def is_daily_quota(error: Exception) -> bool:
 
 
 def is_retryable(error: Exception) -> bool:
-    if is_daily_quota(error):
+    if is_daily_quota(error) or is_host_timeout(error):
         return False
     return (getattr(error, "status_code", None) in RETRY_STATUS
             or type(error).__name__ in RETRY_ERROR_NAMES)
+
+
+def is_host_timeout(error: Exception) -> bool:
+    """Through LiteLLM, the host timing out comes back as a 408 saying "litellm.Timeout". It is the
+    same as our own timeout: the host may have charged for it, so it is not retried either."""
+    return getattr(error, "status_code", None) == 408 and "timeout" in str(error).lower()
 
 
 def wait_before_retry(error: Exception, retry: int) -> float:

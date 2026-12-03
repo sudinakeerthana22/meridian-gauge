@@ -33,6 +33,9 @@ def _json(path: Path):
         return None
 
 
+INFRA_LABEL = "infrastructure: needs a re-run"
+
+
 def category(result: dict, patch_empty: bool) -> str:
     """Why an attempt failed, from what grading recorded (the same words in every view)."""
     if result.get("solved_strict"):
@@ -61,6 +64,11 @@ def cell(folder: Path) -> dict | None:
             "end": attempt.get("ended") or "unknown", "steps": int(attempt.get("steps") or 0)}
     if result is None:  # the agent ran but grading did not finish (an outage or a crash)
         return {"s": "unscored", **base}
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from orchestrator.infra import infrastructure_failure
+    if infrastructure_failure(folder):  # lost to the host, not the model: not counted, re-run
+        return {"s": "unscored", "c": INFRA_LABEL, **base}
     hidden = result.get("hidden_tests") or {}
     patch = folder / "patch.diff"
     empty = (not patch.exists()) or not patch.read_text(encoding="utf-8", errors="replace").strip()

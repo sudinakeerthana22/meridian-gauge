@@ -10,6 +10,9 @@ budgets:
   max_cost_usd: 2.0
   command_timeout_seconds: 180
   max_retry_wait_seconds: 300   # per model call: how long to wait out rate limits before giving up
+  request_timeout_seconds: 900  # per model call: how long one call may take (a long thinking step on a
+                                # busy host). A timed-out call is not retried (the host may already have
+                                # charged); the attempt is marked a hosting failure and re-run instead.
 
 sandbox:
   image: gauge-xarray
@@ -29,6 +32,9 @@ run_models:                   # the four models for the final run (gpt-oss-20b s
 # All four are served by DeepInfra (pay per token). Prices are DeepInfra's, per 1M tokens,
 # checked 2026-11-30: confirm them on each model's page before a paid run.
 # `model:` is DeepInfra's id; the name above it is ours (used in logs and results).
+# Optional price_cached_per_m: the price of input the host reads from its prompt cache (each step
+# resends the conversation so far). Set it only where the model's page lists a cached price; without
+# it all input is charged at price_in_per_m. It applies to the cost and to the max_cost_usd cap.
 models:
   gpt-oss-20b:
     model: openai/gpt-oss-20b

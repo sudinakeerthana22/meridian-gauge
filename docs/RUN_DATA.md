@@ -33,6 +33,27 @@ report on**, for example `zip -r final-4models.zip runs/final-4models -x '*/sand
 | `grade.log` | The full pytest output from grading. |
 | `indicators.json` | The six indicators (not scored): size vs the real fix, unrelated files, test edits, complexity added, new lint, test time vs the real fix. |
 
+### Hosting failures: `tasks/<task>/failed_attempts/<model>-<n>/`
+
+An attempt that ends on an error from the model host (a timeout, a dropped connection, the host
+refusing with a 5xx or 429) and whose change does not pass grading is a hosting failure
+(`orchestrator/infra.py`). It is not counted as the model failing: reports show it as
+"infrastructure: needs a re-run" and leave it out of the model's rates. A request the host turns
+down because of the model's own input (`BadRequestError`, too long for the context) still counts
+against the model, and an attempt that already passes grading counts as solved.
+
+Starting the same run name again moves each such attempt, with all its files, to
+`failed_attempts/<model>-<n>/` and runs it again. Nothing is deleted: the report's Data warnings
+list every lost attempt and every earlier try with what it cost. `summary.json` marks them with
+`infrastructure_failure`.
+
+### Cost
+
+`cost_usd` is charged per call: input at `price_in_per_m`, output at `price_out_per_m`, and, when
+the model has a `price_cached_per_m`, the cached part of the input (`tokens_cached`) at that price.
+`details.json` records the prices used (`price_cached_per_m`, `cost_uses_cached_price`), so the
+cost of runs made before cached pricing can be worked out again from `tokens_cached` in `calls.jsonl`.
+
 ## Report folder: `report/`
 
 | File | What it holds |

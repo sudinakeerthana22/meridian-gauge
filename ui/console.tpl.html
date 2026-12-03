@@ -687,7 +687,7 @@ function cellClass(m,t){
     if(!S.run.sel?.has(m+"|"+t)) return ["x","–"];
     const c=cell(m,t), now=S.run.state==="running" && S.run.current?.task===t && S.run.current?.model===m;
     if(c && c.s==="unscored" && now) return ["r","grading",90];   // the attempt ended; its grade is on the way
-    if(c) return c.s==="passed"?["p","✓ "+c.k]: c.s==="unscored"?["u","not graded"]:["f",c.k];
+    if(c) return c.s==="passed"?["p","✓ "+c.k]: c.s==="unscored"?["u",c.c||"not graded"]:["f",c.k];
     if(now)
       return ["r", S.run.current.steps?`step ${S.run.current.steps} · ${usd(S.run.current.cost)}`:"starting", 60];
     return [st==="running"?"q":"x", st==="running"?"":"–"];
@@ -695,7 +695,7 @@ function cellClass(m,t){
   const p=S.run.plan?.[m+"|"+t]; if(!p) return ["x","–"];
   if(S.run.t<p.st) return ["q",""];
   if(S.run.t<p.en) return ["r","", Math.round(100*(S.run.t-p.st)/(p.en-p.st))];
-  const c=cell(m,t); return c.s==="passed"?["p","✓ "+c.k]: c.s==="unscored"?["u","not graded"]:["f",c.k];
+  const c=cell(m,t); return c.s==="passed"?["p","✓ "+c.k]: c.s==="unscored"?["u",c.c||"not graded"]:["f",c.k];
 }
 function viewRun(){
   const st=S.run.state, ms=selModels(), ts=selTasks();
@@ -736,7 +736,7 @@ function paintRun(){
       if(el.className!=="c "+k) el.className="c "+k; if(el.textContent!==txt) el.textContent=txt; if(p!=null) el.style.setProperty("--p",p+"%"); });
     const fin=[...(S.run.sel||[])].map(k=>k.split("|")).filter(([m,t])=>cell(m,t)).map(([m,t])=>({m,t,c:cell(m,t)}));
     const log=$("#rLog"); if(log && fin.length) log.innerHTML=fin.reverse().map(x=>{const c=x.c, k=c.s==="passed"?"p":c.s==="unscored"?"u":"f";
-      const what=c.s==="passed"?`passed · ${c.k} hidden tests`:c.s==="unscored"?"not graded":`failed · ${c.k} · ${c.c||""}`;
+      const what=c.s==="passed"?`passed · ${c.k} hidden tests`:c.s==="unscored"?(c.c||"not graded"):`failed · ${c.k} · ${c.c||""}`;
       return `<li><span class="ic ${k}">${k==="p"?"✓":k==="f"?"✗":"–"}</span><span><b>${esc(x.m)}</b> <span class="mono">${x.t}</span><br><span class="dim">${esc(what)}${c.sec?` · ${mins(c.sec)}`:""}${c.usd?` · ${usd(c.usd)}`:""}</span></span></li>`;}).join("");
     const srv=$("#rSrv"); if(srv && S.run.srv?.length) { srv.textContent=S.run.srv.slice(-20).join("\n"); srv.scrollTop=srv.scrollHeight; }
     renderSteps(); return;
@@ -754,7 +754,7 @@ function paintRun(){
   const log=$("#rLog");
   if(log && S.run.log.length){
     log.innerHTML=S.run.log.slice(-40).reverse().map(x=>{const c=x.c, k=c.s==="passed"?"p":c.s==="unscored"?"u":"f";
-      const what=c.s==="passed"?`passed · ${c.k} hidden tests`:c.s==="unscored"?"not graded":`failed · ${c.k} · ${c.c||""}`;
+      const what=c.s==="passed"?`passed · ${c.k} hidden tests`:c.s==="unscored"?(c.c||"not graded"):`failed · ${c.k} · ${c.c||""}`;
       return `<li><span class="ic ${k}">${k==="p"?"✓":k==="f"?"✗":"–"}</span><span><b>${esc(x.m)}</b> <span class="mono">${x.t}</span><br><span class="dim">${esc(what)}${c.sec?` · ${mins(c.sec)}`:""}${c.usd&&MK[x.m].group!=="self"?` · ${usd(c.usd)}`:""}</span></span></li>`;}).join("");
   }
   renderSteps();
@@ -792,7 +792,7 @@ function findings(R){
   if(R.ran.length<R.ts.length) out.push(`${R.ts.length-R.ran.length} selected task${R.ts.length-R.ran.length>1?"s have":" has"} no results yet.`);
   out.push(`${R.any.length} of ${R.ran.length} attempted tasks were solved by at least one model; ${R.none.length} by none${R.none.length&&R.none.length<=6?` (${R.none.map(t=>`<span class="mono">${t}</span>`).join(", ")})`:""}.`);
   const u=R.ms.filter(m=>R.uniq[m].length).map(m=>`${esc(m)} ${R.uniq[m].length}`); if(u.length&&R.ms.length>1) out.push(`Tasks only one model solved: ${u.join(", ")}.`);
-  const un=R.M.filter(x=>x.unscored); un.forEach(x=>out.push(`${esc(x.m)}: ${x.unscored} attempt${x.unscored>1?"s":""} not graded (grading did not finish); its rates use ${x.n} attempts.`));
+  const un=R.M.filter(x=>x.unscored); un.forEach(x=>out.push(`${esc(x.m)}: ${x.unscored} attempt${x.unscored>1?"s":""} not counted (lost to a hosting error, or grading did not finish); its rates use ${x.n} attempts. Start the run again with the same name to re-run them.`));
   return out;
 }
 function niceMax(v){ const e=Math.pow(10,Math.floor(Math.log10(v))), f=v/e; return e*([1,2,2.5,4,5,8,10].find(n=>n>=f-1e-9)||10); }
@@ -873,7 +873,7 @@ function viewReport(){
       <p class="note" style="margin-top:8px">Indicators, not scored: pass/fail on the hidden tests is the only score, and calibrated quality, maintainability and performance scoring is outside the MVP. Size = median lines changed ÷ the real fix's (1.0× = same size). Complexity = cyclomatic complexity added per change, and the difference from the real fix. Unrelated = changes touching code files the real fix did not. Speed ×fix = median test-run time ÷ the real fix's, over solved attempts only (above 1× is slower).</p></div>`:""}
     <div><h3 style="margin-bottom:8px">Every task</h3><div class="mx"><table><thead><tr><th>Task</th><th>Change</th>${R.ms.map(m=>`<th class="mh"><span class="sw" style="background:var(${MK[m].color})"></span>${esc(MK[m].short)}</th>`).join("")}</tr></thead>
       <tbody>${R.ts.map(t=>`<tr><td class="tid mono">${t}</td><td style="max-width:28ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px" title="${esc(TK[t].title)}">${esc(TK[t].title)}</td>${R.ms.map(m=>{const c=cell(m,t); if(!c) return `<td><div class="c x" data-tip="${esc(m+" · "+t)}|Not run">–</div></td>`; const k=c.s==="passed"?"p":c.s==="unscored"?"u":"f";
-        const tip=`${m} · ${t}|${c.s==="passed"?"Passed":c.s==="unscored"?"Not graded":"Failed: "+(c.c||"")}${c.k?` · hidden tests ${c.k}`:""}${c.sec?` · ${mins(c.sec)}`:""}${MK[m].group!=="self"&&c.usd?` · ${usd(c.usd)}`:""}${c.q&&c.q.lines?` · ${c.q.lines} lines${c.q.size!=null?` (${c.q.size}× the real fix)`:""}${c.q.cx!=null?` · complexity +${c.q.cx}`:""}`:c.q?" · no code change":""}`;
+        const tip=`${m} · ${t}|${c.s==="passed"?"Passed":c.s==="unscored"?(c.c?"Infrastructure: needs a re-run (not counted)":"Not graded"):"Failed: "+(c.c||"")}${c.k?` · hidden tests ${c.k}`:""}${c.sec?` · ${mins(c.sec)}`:""}${MK[m].group!=="self"&&c.usd?` · ${usd(c.usd)}`:""}${c.q&&c.q.lines?` · ${c.q.lines} lines${c.q.size!=null?` (${c.q.size}× the real fix)`:""}${c.q.cx!=null?` · complexity +${c.q.cx}`:""}`:c.q?" · no code change":""}`;
         return `<td><div class="c ${k}" data-tip="${esc(tip)}">${k==="p"?"✓":k==="u"?"—":esc(c.k)}</div></td>`;}).join("")}</tr>`).join("")}</tbody></table></div>
       <p class="note" style="margin-top:8px">Failed cells show hidden tests passed / total. Hover a cell for the failure reason.</p></div>
     <div><h3 style="margin-bottom:8px">Why attempts failed</h3><div class="tbl-wrap"><table class="heat">

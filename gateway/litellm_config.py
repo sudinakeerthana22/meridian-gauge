@@ -25,6 +25,8 @@ MCP_TIMEOUT_SECONDS = 1800   # grading runs the tests; LiteLLM's default (60 s) 
 
 
 def model_entries(config: dict) -> list[dict]:
+    from gateway import REQUEST_TIMEOUT_SECONDS
+    timeout = float((config.get("budgets") or {}).get("request_timeout_seconds", REQUEST_TIMEOUT_SECONDS))
     model_list = []
     for name, cfg in (config.get("models") or {}).items():
         model_id = cfg.get("model", name)
@@ -37,11 +39,16 @@ def model_entries(config: dict) -> list[dict]:
             params["api_key"] = "none"                              # a local host needs no key
         if cfg.get("temperature") is not None:
             params["temperature"] = cfg["temperature"]
+        params["timeout"] = timeout            # how long LiteLLM waits for the host on one call
+        params["num_retries"] = 0              # retrying is the gateway's job (gateway/retry.py): a
+                                               # timed-out call is never retried, so never billed twice
         # LiteLLM's own price fields, per token, so its spending records match config.yaml
         if "price_in_per_m" in cfg:
             params["input_cost_per_token"] = float(cfg["price_in_per_m"]) / 1_000_000
         if "price_out_per_m" in cfg:
             params["output_cost_per_token"] = float(cfg["price_out_per_m"]) / 1_000_000
+        if "price_cached_per_m" in cfg:
+            params["cache_read_input_token_cost"] = float(cfg["price_cached_per_m"]) / 1_000_000
         model_list.append({"model_name": name, "litellm_params": params})
     return model_list
 
