@@ -382,6 +382,7 @@ def full_records(run: Path) -> list[dict]:
             "attempt": load(folder / "attempt.json"), "details": load(folder / "details.json"),
             "result": load(result_path), "indicators": load(folder / "indicators.json"),
             "calls": lines(folder / "calls.jsonl"), "tools": lines(folder / "tools.jsonl"),
+            "reasoning": lines(folder / "reasoning.jsonl"),
             "patch_lines": sum(1 for x in (folder / "patch.diff").read_text(errors="replace").splitlines()
                                if x[:1] in "+-" and x[:3] not in ("+++", "---"))
                            if (folder / "patch.diff").exists() else None,

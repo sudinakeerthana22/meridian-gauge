@@ -63,6 +63,7 @@ class AttemptResult:
     tokens_cached: int = 0
     tokens_reasoning: int = 0
     calls: list[dict] = field(default_factory=list)       # one entry per model call
+    reasoning: list[dict] = field(default_factory=list)   # the model's thinking per step, when sent
     tool_uses: list[dict] = field(default_factory=list)   # one entry per tool run
 
     def details(self) -> dict:
@@ -79,6 +80,8 @@ class AttemptResult:
             "tool_seconds": round(sum(u.get("seconds", 0) for u in self.tool_uses), 3),
             "tokens_in": self.tokens_in, "tokens_out": self.tokens_out,
             "tokens_cached": self.tokens_cached, "tokens_reasoning": self.tokens_reasoning,
+            "reasoning_estimated": any(c.get("reasoning_estimated") for c in self.calls),
+            "reasoning_steps_with_text": len(self.reasoning),
             "cost_usd": round(self.cost_usd, 6),
             "tool_counts": by_tool,
             "tool_errors": sum(1 for u in self.tool_uses if u.get("error")),
@@ -115,6 +118,7 @@ def run_attempt(task_md: str, sandbox: Sandbox, client: ModelClient, limits: Lim
     started_at = _now()
     calls: list[dict] = []
     tool_uses: list[dict] = []
+    thinking: list[dict] = []
 
     def add(message: dict) -> None:
         messages.append(message)
@@ -136,7 +140,7 @@ def run_attempt(task_md: str, sandbox: Sandbox, client: ModelClient, limits: Lim
                              messages=messages, summary=summary, error=error,
                              waited_minutes=waited() / 60, started_at=started_at,
                              finished_at=_now(), tokens_cached=cached, tokens_reasoning=reasoning,
-                             calls=calls, tool_uses=tool_uses)
+                             calls=calls, tool_uses=tool_uses, reasoning=thinking)
 
     add({"role": "system", "content": SYSTEM_PROMPT})
     add({"role": "user", "content": task_md})
@@ -169,6 +173,7 @@ def run_attempt(task_md: str, sandbox: Sandbox, client: ModelClient, limits: Lim
             "tokens_in": reply.tokens_in, "tokens_out": reply.tokens_out,
             "tokens_cached": int(getattr(reply, "tokens_cached", 0) or 0),
             "tokens_reasoning": int(getattr(reply, "tokens_reasoning", 0) or 0),
+            "reasoning_estimated": bool(getattr(reply, "reasoning_estimated", False)),
             "cost_usd": round(reply.cost_usd, 6),
             "seconds": round(float(getattr(reply, "seconds", 0) or 0), 3),
             "waited_seconds": round(float(getattr(reply, "waited_seconds", 0) or 0), 3),
@@ -177,7 +182,9 @@ def run_attempt(task_md: str, sandbox: Sandbox, client: ModelClient, limits: Lim
             "tools": [c.name for c in reply.tool_calls],
             "text_chars": len(reply.message.get("content") or ""),
         })
-        add(reply.message)
+        if getattr(reply, "reasoning_text", ""):
+            thinking.append({"step": steps, "text": reply.reasoning_text})
+        add(reply.message)  # the thinking is not part of it: it is never sent back to the model
 
         if not reply.tool_calls:
             add({"role": "user", "content": NUDGE})

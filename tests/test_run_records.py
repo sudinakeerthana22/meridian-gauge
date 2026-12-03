@@ -74,3 +74,16 @@ def test_manifest_sessions(tmp_path):
                                 "hidden_tests": 2}
     assert "api_key_env" not in sess["models"]["m1"]  # never anything about keys
     assert sess["environment"]["python"]
+
+
+def test_thinking_is_saved_per_step_and_kept_out_of_the_conversation():
+    r1 = reply(call("run", 1, command="ls"), tout=600)
+    r1.reasoning_text, r1.tokens_reasoning, r1.reasoning_estimated = "list the files first", 550, True
+    r2 = reply(call("finish", 2, summary="done"))
+    model = ScriptedModel(r1, r2)
+    res = run_attempt("t", FakeSandbox(), model, Limits())
+    assert res.reasoning == [{"step": 1, "text": "list the files first"}]
+    assert all("list the files" not in json.dumps(m) for m in res.messages)   # never sent back
+    d = res.details()
+    assert d["tokens_reasoning"] == 550 and d["reasoning_estimated"] and d["reasoning_steps_with_text"] == 1
+    assert res.calls[0]["reasoning_estimated"] is True
