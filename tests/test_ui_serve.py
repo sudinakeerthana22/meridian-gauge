@@ -174,3 +174,16 @@ def test_report_files_can_be_downloaded_and_nothing_else(tmp_path):
         server.shutdown()
     finally:
         serve.ROOT = old
+
+
+def test_the_live_console_shows_every_run_with_results(tmp_path):
+    import os, time
+    for name, has in (("old", True), ("empty", False), ("new", True)):
+        d = tmp_path / name / "tasks" / "x" / "attempts" / "m"
+        d.mkdir(parents=True)
+        if has:
+            (d / "result.json").write_text("{}")
+            time.sleep(0.01)
+    os.utime(tmp_path / "old" / "tasks/x/attempts/m/result.json", (1, 1))
+    assert [p.name for p in serve.result_folders(tmp_path)] == ["old", "new"]   # oldest first, empty skipped
+    assert serve.result_folders(tmp_path / "missing") == []
