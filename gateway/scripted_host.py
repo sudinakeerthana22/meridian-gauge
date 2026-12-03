@@ -114,12 +114,16 @@ class Script:
             thought = "Thinking about the next step before acting. " * 30   # billed as output, no split
             message = {**message, "reasoning_content": thought}
             out_chars += len(thought)
+        usage = {"prompt_tokens": prompt_chars // 4, "completion_tokens": out_chars // 4,
+                 "total_tokens": (prompt_chars + out_chars) // 4}
+        if os.environ.get("SCRIPTED_COST"):  # act like DeepInfra: the host's own charge for the call
+            usage["estimated_cost"] = float(os.environ["SCRIPTED_COST"])
         return {"id": "scripted", "object": "chat.completion", "created": 0,
-                "model": body.get("model", "scripted"),
+                # SCRIPTED_SERVED: answer as another model, like a host quietly substituting one
+                "model": os.environ.get("SCRIPTED_SERVED") or body.get("model", "scripted"),
                 "choices": [{"index": 0, "message": message,
                              "finish_reason": "tool_calls" if message.get("tool_calls") else "stop"}],
-                "usage": {"prompt_tokens": prompt_chars // 4, "completion_tokens": out_chars // 4,
-                          "total_tokens": (prompt_chars + out_chars) // 4}}
+                "usage": usage}
 
 
 _calls = {"n": 0}

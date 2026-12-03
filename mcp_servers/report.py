@@ -116,6 +116,69 @@ def summarize(rows: list[dict]) -> dict:
 INFRA_LABEL = "infrastructure: needs a re-run"
 
 
+def host_check(run: Path) -> dict:
+    """Our numbers against the host's own, per model, from every model call in the run
+    (gateway_calls.jsonl, earlier tries included): which model the host says answered, and what
+    it says it charged next to what we worked out from the config prices."""
+    models: dict[str, dict] = {}
+    path = run / "gateway_calls.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    for line in lines:
+        try:
+            c = json.loads(line)
+        except ValueError:
+            continue
+        if "model_requested" not in c:
+            continue
+        m = models.setdefault(c["model_requested"], {"calls": 0, "cost_ours": 0.0, "cost_host": 0.0,
+                                                     "calls_with_host_cost": 0, "served": {}, "unverified": 0,
+                                                     "rejected_wrong_model": 0, "wrong_models": []})
+        m["calls"] += 1
+        m["cost_ours"] += c.get("cost_usd") or 0
+        if c.get("cost_host") is not None:
+            m["cost_host"] += c["cost_host"]
+            m["calls_with_host_cost"] += 1
+        if c.get("model_served"):
+            m["served"][c["model_served"]] = m["served"].get(c["model_served"], 0) + 1
+        m["unverified"] += bool(c.get("served_unverified"))
+        if "answered; the reply was rejected" in (c.get("error") or ""):
+            m["rejected_wrong_model"] += 1
+            if c.get("model_served") and c["model_served"] not in m["wrong_models"]:
+                m["wrong_models"].append(c["model_served"])
+    warnings = []
+    for name, m in models.items():
+        m["cost_ours"], m["cost_host"] = round(m["cost_ours"], 6), round(m["cost_host"], 6)
+        if m["rejected_wrong_model"]:
+            others = ", ".join(m["wrong_models"])
+            warnings.append(f"{name}: the host answered with a different model ({others or 'another model'}) on "
+                            f"{m['rejected_wrong_model']} call(s); those attempts were stopped and not counted.")
+        if m["unverified"]:
+            warnings.append(f"{name}: {m['unverified']} of {m['calls']} calls did not say which model answered "
+                            f"(run made before this check, or the proxy hid it).")
+        if m["calls_with_host_cost"]:
+            if m["calls_with_host_cost"] < m["calls"]:
+                warnings.append(f"{name}: the host reported its cost on {m['calls_with_host_cost']} of "
+                                f"{m['calls']} calls only.")
+            ours, host = m["cost_ours"], m["cost_host"]
+            if host and abs(ours - host) > max(0.10 * host, 0.01):
+                warnings.append(f"{name}: our cost ${ours:.4f} differs from the host's ${host:.4f} "
+                                f"({(ours - host) / host * 100:+.0f}%). Check the prices in config.yaml "
+                                f"(price_in_per_m, price_out_per_m, price_cached_per_m).")
+        elif m["calls"]:
+            warnings.append(f"{name}: the host did not report its cost; costs are worked out from the "
+                            f"prices in config.yaml only.")
+    return {"models": models, "warnings": warnings}
+
+
+def _host_rows(s: dict) -> list[tuple]:
+    rows = []
+    for name, m in (s.get("host_check") or {}).get("models", {}).items():
+        served = ", ".join(f"{k} ({v})" for k, v in m["served"].items()) or "not reported"
+        host = f"${m['cost_host']:.4f}" if m["calls_with_host_cost"] else "not reported"
+        rows.append((name, served, m["calls"], f"${m['cost_ours']:.4f}", host))
+    return rows
+
+
 def _lost_note(s: dict) -> str:
     n = s.get("infrastructure_failures") or 0
     return (f" {n} more attempt{'s were' if n > 1 else ' was'} lost to hosting errors and "
@@ -224,7 +287,7 @@ def review(run: Path, cfg: dict | None = None) -> dict:
             warnings.append(f"baseline model {baseline!r} has no attempts in this run; no savings shown")
             baseline = None
         s = review_summarize(rows, baseline)
-        warnings = warnings + infra_warnings(run)
+        warnings = warnings + infra_warnings(run) + host_check(run)["warnings"]
         return {
             "baseline": baseline,
             "models": {n: {"outcomes": m["failures"], "cost_records": m["cost_records"],
@@ -347,8 +410,24 @@ def render_markdown(s: dict, summary_text: str, when: str) -> str:
               "|---|" + "---|" * len(models)]
     for task, per in s["tasks"].items():
         lines.append(f"| {task} | " + " | ".join(per.get(m, "-") for m in models) + " |")
+    hr = _host_rows(s)
+    if hr:
+        lines += ["", "## Model and cost check (the host's own figures)", "",
+                  "| Model | Model the host says answered (calls) | Calls | Our cost | Host's cost |",
+                  "|---|---|---|---|---|"] + [f"| {a} | {b} | {c} | {d} | {f} |" for a, b, c, d, f in hr]
     lines += review_markdown(s.get("review"))
     return "\n".join(lines) + "\n"
+
+
+def host_html(s: dict) -> str:
+    hr = _host_rows(s)
+    if not hr:
+        return ""
+    e = html.escape
+    rows = "".join("<tr>" + "".join(f"<td>{e(str(x))}</td>" for x in r) + "</tr>" for r in hr)
+    return ("<h2>Model and cost check (the host's own figures)</h2><table><tr><th>Model</th>"
+            "<th>Model the host says answered (calls)</th><th>Calls</th><th>Our cost</th><th>Host's cost</th></tr>"
+            f"{rows}</table>")
 
 
 def indicator_html(s: dict) -> str:
@@ -405,6 +484,7 @@ th{{background:#f4f4f6}} .solved{{background:#e3f4e6}} .not-solved{{background:#
 {indicator_html(s)}
 <h2>By task</h2>
 <table><tr><th>Task</th>{"".join(f"<th>{html.escape(m)}</th>" for m in models)}</tr>{task_rows}</table>
+{host_html(s)}
 {review_html(s.get("review"))}
 </body></html>
 """
@@ -466,6 +546,7 @@ def write(run: Path, summary_text: str = "", cfg: dict | None = None) -> dict:
         raise ToolError(f"no results yet in {run} (run the orchestrator first)")
     s = summarize(rows)
     s["review"] = review(run, cfg)
+    s["host_check"] = host_check(run)
     out = run / "report"
     out.mkdir(parents=True, exist_ok=True)
     when = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -512,6 +593,7 @@ def run_summary(run_folder: str = "") -> dict:
     run = run_dir(cfg, run_folder)
     s = summarize(collect(run, cfg))
     s["review"] = review(run, cfg)
+    s["host_check"] = host_check(run)
     return s
 
 
