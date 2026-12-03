@@ -12,6 +12,14 @@ open ui/console.html
 
 The reporter also writes it, next to the report: `<run_dir>/report/console.html`.
 
+## Downloading the report
+
+The Report step has one **Download** menu: **Save as PDF** (prints only the report), **Report
+(HTML)**, **Data (CSV)** (every field, one row per attempt) and **Copy as Markdown**. Live, the
+files come from `python -m ui.serve` once the run has written them (until then they are greyed
+out); in the offline `console.html` they are the files next to it. The run's other files (results
+summary, Markdown, JSON lines, Varsha's standalone report) stay in its `report/` folder.
+
 ## Live mode: run the pipeline from the page
 
 `python -m ui.serve` serves the same page with a Start button that runs the real pipeline

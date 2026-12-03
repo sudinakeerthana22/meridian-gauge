@@ -140,3 +140,37 @@ def test_live_progress_counts_the_running_attempts_calls(tmp_path):
     log.write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json xarray-a / m\n")
     assert serve.live_progress(log, "xarray-a / m") == {"steps": 2, "cost": 0.003, "last_call": "t2"}
     assert serve.live_progress(tmp_path / "none.jsonl", "x") == {"steps": 0, "cost": 0.0, "last_call": None}
+
+
+def test_report_files_can_be_downloaded_and_nothing_else(tmp_path):
+    import socket, threading, urllib.request, urllib.error
+    from http.server import ThreadingHTTPServer
+    rep = tmp_path / "runs" / "r1" / "report"
+    (rep / "offline").mkdir(parents=True)
+    (rep / "report.md").write_text("# hello\n")
+    (rep / "attempts_full.csv").write_text("a,b\n1,2\n")
+    (tmp_path / "secret.txt").write_text("no")
+    old = serve.ROOT
+    serve.ROOT = tmp_path
+    try:
+        runner = serve.Runner({"run_dir": "runs/r1"}, tmp_path / "c.yaml")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), serve.make_handler(runner, lambda: "page"))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        r = urllib.request.urlopen(base + "/api/report?run=r1&file=full")
+        assert r.read() == b"a,b\n1,2\n" and 'filename="r1-attempts_full.csv"' in r.headers["Content-Disposition"]
+        for bad in ("run=r1&file=../../secret.txt", "run=../x&file=full", "run=r1&file=md", "run=r1&file=nope"):
+            try:
+                urllib.request.urlopen(base + "/api/report?" + bad)
+                raise AssertionError(bad)
+            except urllib.error.HTTPError as e:
+                assert e.code == 400
+        try:
+            urllib.request.urlopen(base + "/api/report?run=r1&file=html")
+        except urllib.error.HTTPError as e:
+            assert e.code == 404                      # not written yet
+        st = runner.status("r1")
+        assert st["report_files"] == ["full"]
+        server.shutdown()
+    finally:
+        serve.ROOT = old

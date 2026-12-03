@@ -32,6 +32,11 @@ from .build_console import build_data, render
 
 ROOT = Path(__file__).resolve().parent.parent
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+# Report files the console offers for download: key -> (path under <run>/report/, type, label)
+REPORT_FILES = {
+    "html": ("report.html", "text/html", "Report (HTML)"),
+    "full": ("attempts_full.csv", "text/csv", "Data (CSV)"),
+}
 RUNNING = re.compile(r"^(\S+) / (\S+): running\s*$")
 
 
@@ -146,7 +151,9 @@ class Runner:
                     current = {"task": m.group(1).split("-", 1)[-1], "model": m.group(2),
                                **live_progress(out / "gateway_calls.jsonl", f"{m.group(1)} / {m.group(2)}")}
                     break
-        return {"run": name, "running": running, "current": current,
+        report = out / "report"
+        files = [k for k, (rel, _, _) in REPORT_FILES.items() if (report / rel).is_file()]
+        return {"run": name, "running": running, "current": current, "report_files": files,
                 "exit": (self.proc.returncode if mine and not running else None),
                 "seconds": round(time.time() - self.started) if mine else None,
                 "log": lines[-60:],
@@ -194,6 +201,24 @@ def make_handler(runner: Runner, page: callable):
             try:
                 if url.path in ("/", "/index.html"):
                     return self._send(200, page(), "text/html")
+                if url.path == "/api/report":  # download one of the run's report files
+                    q = parse_qs(url.query)
+                    name, key = (q.get("run") or [""])[0], (q.get("file") or [""])[0]
+                    if not NAME.match(name) or key not in REPORT_FILES:
+                        raise ValueError("bad run name or file")
+                    rel, kind, _ = REPORT_FILES[key]
+                    path = runner.run_dir(name) / "report" / rel
+                    if not path.is_file():
+                        return self._send(404, {"error": f"{rel} is not written yet"})
+                    raw = path.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", kind + "; charset=utf-8")
+                    self.send_header("Content-Length", str(len(raw)))
+                    filename = f"{name}-{rel.replace('/', '-')}"
+                    self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
                 if url.path == "/api/status":
                     name = (parse_qs(url.query).get("run") or [runner.run or ""])[0]
                     return self._send(200, runner.status(name))
