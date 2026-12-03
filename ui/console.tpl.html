@@ -631,13 +631,28 @@ async function liveStart(){
 // A reloaded or second page: if the console server is running a pipeline, rejoin it.
 async function liveRejoin(){
   let st; try{ const r=await fetch("/api/status"); if(!r.ok) return; st=await r.json(); }catch(e){ return; }
-  if(!st.running || !st.selection) return;
-  S.cfg.run=st.run; S.tasks=new Set(st.selection.tasks); S.models=new Set(st.selection.models);
+  if(!st.running) return;
+  const sel=st.selection||selectionFromLog(st.log||[]);
+  if(!sel.models.length) return;
+  S.cfg.run=st.run; S.tasks=new Set(sel.tasks); S.models=new Set(sel.models);
   S.run={...S.run,state:"running",live:true,t:0,end:1,plan:{},seen:new Set(),log:[],current:st.current,srv:st.log||[],secs:st.seconds||0,
-    sel:new Set(st.selection.models.flatMap(m=>st.selection.tasks.map(t=>m+"|"+t)))};
+    sel:new Set(sel.models.flatMap(m=>sel.tasks.map(t=>m+"|"+t)))};
   DATA.cells=st.data.cells||{};
   toast(`Rejoined run ${st.run}, still going`);
   go("run"); render(); clearInterval(poller); poller=setInterval(livePoll,2000);
+}
+// A server started before it kept the run's selection: read it from the run's log instead
+// ("... --tasks a b --models x y ..." on its first line; "xarray-<task> / <model>: ..." lines).
+function selectionFromLog(lines){
+  const tasks=new Set(), models=new Set();
+  for(const l of lines){
+    const a=l.match(/--tasks (.*?) --models (.*?)( --|$)/);
+    if(a){ a[1].trim().split(/\s+/).forEach(x=>tasks.add(x)); a[2].trim().split(/\s+/).forEach(x=>models.add(x)); }
+    const b=l.match(/^[\w]+-([0-9a-f]{6,}) \/ ([\w.\-]+):/);
+    if(b) models.add(b[2]);
+  }
+  // without the --tasks line (it scrolls out of the log tail), show every task
+  return {tasks:tasks.size?ORDER.filter(t=>tasks.has(t)):[...ORDER], models:[...models].filter(m=>MK[m])};
 }
 async function livePoll(){
   let st; try{ const r=await fetch("/api/status?run="+encodeURIComponent(S.cfg.run)); st=await r.json(); if(!r.ok) throw new Error(st.error); }
