@@ -119,6 +119,7 @@ class Runner:
                                          env={**os.environ, "PYTHONUNBUFFERED": "1"},
                                          start_new_session=True, preexec_fn=_ctrl_c_on)
             self.run, self.started = name, time.time()
+            self.selection = {"tasks": tasks, "models": models}  # so a reloaded page can rejoin the run
             return {"run": name, "pid": self.proc.pid, "free": free}
 
     def stop(self, wait: bool = False) -> dict:
@@ -154,6 +155,7 @@ class Runner:
         report = out / "report"
         files = [k for k, (rel, _, _) in REPORT_FILES.items() if (report / rel).is_file()]
         return {"run": name, "running": running, "current": current, "report_files": files,
+                "selection": getattr(self, "selection", None) if mine else None,
                 "exit": (self.proc.returncode if mine and not running else None),
                 "seconds": round(time.time() - self.started) if mine else None,
                 "log": lines[-60:],
@@ -172,6 +174,9 @@ def live_progress(log: Path, attempt: str) -> dict:
                 try:
                     x = json.loads(line)
                 except ValueError:
+                    continue
+                if x.get("type") == "attempt_start" and x.get("attempt") == attempt:
+                    steps, cost, last = 0, 0.0, None   # a new try: count from here
                     continue
                 if x.get("attempt") == attempt and "model_requested" in x:
                     steps += 1

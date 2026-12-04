@@ -628,6 +628,37 @@ async function liveStart(){
     sel:new Set(ms.flatMap(m=>ts.map(t=>m+"|"+t)))};
   render(); clearInterval(poller); poller=setInterval(livePoll,2000); livePoll();
 }
+// A reloaded or second page: if the console server is running a pipeline, rejoin it.
+async function liveRejoin(){
+  let st; try{ const r=await fetch("/api/status"); if(!r.ok) return; st=await r.json(); }catch(e){ return; }
+  if(!st.running) return;
+  const sel=st.selection||selectionFromLog(st.log||[]);
+  if(!sel.models.length) return;
+  // also show models that already have results in this run (their attempts are skipped, so the
+  // run itself does not name them), in the console's usual model order
+  const cells=(st.data&&st.data.cells)||{}, shown=new Set(sel.models);
+  for(const m of Object.keys(cells)) if(MK[m] && Object.keys(cells[m]||{}).length) shown.add(m);
+  sel.models=MODELS.map(m=>m.key).filter(k=>shown.has(k));
+  S.cfg.run=st.run; S.tasks=new Set(sel.tasks); S.models=new Set(sel.models);
+  S.run={...S.run,state:"running",live:true,t:0,end:1,plan:{},seen:new Set(),log:[],current:st.current,srv:st.log||[],secs:st.seconds||0,
+    sel:new Set(sel.models.flatMap(m=>sel.tasks.map(t=>m+"|"+t)))};
+  DATA.cells=st.data.cells||{};
+  toast(`Rejoined run ${st.run}, still going`);
+  go("run"); render(); clearInterval(poller); poller=setInterval(livePoll,2000);
+}
+// A server started before it kept the run's selection: read it from the run's log instead
+// ("... --tasks a b --models x y ..." on its first line; "xarray-<task> / <model>: ..." lines).
+function selectionFromLog(lines){
+  const tasks=new Set(), models=new Set();
+  for(const l of lines){
+    const a=l.match(/--tasks (.*?) --models (.*?)( --|$)/);
+    if(a){ a[1].trim().split(/\s+/).forEach(x=>tasks.add(x)); a[2].trim().split(/\s+/).forEach(x=>models.add(x)); }
+    const b=l.match(/^[\w]+-([0-9a-f]{6,}) \/ ([\w.\-]+):/);
+    if(b) models.add(b[2]);
+  }
+  // without the --tasks line (it scrolls out of the log tail), show every task
+  return {tasks:tasks.size?ORDER.filter(t=>tasks.has(t)):[...ORDER], models:[...models].filter(m=>MK[m])};
+}
 async function livePoll(){
   let st; try{ const r=await fetch("/api/status?run="+encodeURIComponent(S.cfg.run)); st=await r.json(); if(!r.ok) throw new Error(st.error); }
   catch(e){ return; }
@@ -831,7 +862,7 @@ function chartScatter(id,R){
   el.innerHTML=s+"</svg>";
 }
 function viewReport(){
-  if(S.run.state!=="done") return `<div class="panel-head"><div><div class="eyebrow">Step 6</div><h2>Report</h2></div></div>
+  if(S.run.state!=="done" && !S.run.peek) return `<div class="panel-head"><div><div class="eyebrow">Step 6</div><h2>Report</h2></div></div>
     <div class="panel-body"><div class="empty"><h3>The report is written when the run finishes</h3>
     <p>It compares solve rate, token cost, time and tokens for the selected models, then lists every task's result and why attempts failed.</p>
     <div class="toolbar" style="justify-content:center">${S.run.state==="idle"?`<button class="btn primary" id="repRun">${ICON.play} Start run</button>`:`<button class="btn" data-go="run">View progress</button>`}<button class="btn" id="repNow">${LIVE?"Report on results so far":"Use recorded results now"}</button></div></div></div>`;
@@ -923,7 +954,9 @@ function downloadsHtml(){
 function bindReport(){
   const on=(id,f)=>{const el=$("#"+id); if(el) el.onclick=f;};
   on("repRun",()=>{go("run"); startRun();});
-  on("repNow",()=>{ const sc=schedule(); S.run={...S.run,plan:sc.plan,end:sc.end,seen:new Set(),log:[]}; finishRun(); });
+  on("repNow",()=>{
+    if(S.run.live && S.run.state==="running"){ S.run.peek=true; render(); return; }   // a look at the results so far: the run goes on
+    const sc=schedule(); S.run={...S.run,plan:sc.plan,end:sc.end,seen:new Set(),log:[]}; finishRun(); });
   const bindMenu=()=>{
     on("printPdf",()=>{ $("#dlBar").open=false; setTimeout(()=>window.print(),50); });
     on("copyMd",()=>{ $("#dlBar").open=false; copy(markdown(),"Report copied as Markdown"); });
@@ -959,4 +992,5 @@ let rz; window.addEventListener("resize",()=>{clearTimeout(rz); rz=setTimeout(dr
 
 S.step=VIEWS[location.hash.slice(1)]?location.hash.slice(1):"repo";
 render();
+if(LIVE) liveRejoin();
 </script>

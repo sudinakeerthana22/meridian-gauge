@@ -8,6 +8,11 @@ cd "$(dirname "$0")" || exit 1
 echo "Meridian Gauge"
 echo "=============="
 
+# A pasted key can carry invisible characters (a line ending, or the terminal's paste markers
+# ESC[200~ ... ESC[201~); the model host then refuses it ("Forbidden control character ... in
+# headers"). Keys never contain spaces or control characters, so remove them.
+clean_key() { printf '%s' "$1" | sed $'s/\x1b\\[20[01]~//g' | tr -d '[:space:][:cntrl:]'; }
+
 # Stop everything this window started when it closes.
 cleanup() { trap - EXIT INT TERM HUP; echo; echo "Stopping..."; kill 0 2>/dev/null; }
 trap cleanup EXIT INT TERM HUP
@@ -26,6 +31,8 @@ else
   echo "Keys are typed here, hidden, and kept only in this window (never saved to a file)."
   read -r -s -p "DeepInfra API key (Enter = free scripted model only): " DEEPINFRA_API_KEY; echo
   read -r -s -p "GitHub token (Enter = skip; only the task builder needs it): " GITHUB_PERSONAL_ACCESS_TOKEN; echo
+  DEEPINFRA_API_KEY=$(clean_key "$DEEPINFRA_API_KEY")
+  GITHUB_PERSONAL_ACCESS_TOKEN=$(clean_key "$GITHUB_PERSONAL_ACCESS_TOKEN")
   export DEEPINFRA_API_KEY GITHUB_PERSONAL_ACCESS_TOKEN MERIDIAN_NO_PROMPT=1
   FREE=""; [ -z "$DEEPINFRA_API_KEY" ] && FREE="--free"
   mkdir -p runs

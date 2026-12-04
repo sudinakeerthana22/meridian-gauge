@@ -102,7 +102,7 @@ def test_ctrl_c_removes_the_sandbox_and_a_rerun_finishes_the_rest(setup):
     calls["interrupt_on"] = None
     assert orch.main([str(cfg), "--tasks", "b3f5db3728"]) == 0
     assert calls["agent"] == ["gpt-oss-120b", "gemma-4-31b", "gemma-4-31b", "qwen3.8-27b", "qwen3.8-max",
-                              "glm-5.3"]
+                              "glm-5.3", "claude-opus-5-5"]
 
 
 def test_all_ten_tasks_are_found_and_unknown_ones_are_named(setup):
