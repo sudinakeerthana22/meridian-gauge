@@ -105,10 +105,10 @@ def test_ctrl_c_removes_the_sandbox_and_a_rerun_finishes_the_rest(setup):
                               "glm-5.3", "claude-opus-5-5"]
 
 
-def test_all_ten_tasks_are_found_and_unknown_ones_are_named(setup):
+def test_all_tasks_are_found_and_unknown_ones_are_named(setup):
     cfg, run, calls = setup
     folders = orch.task_folders({"repo_path": "../xarray"}, None)
-    assert len(folders) == 10
+    assert len(folders) == 13
     with pytest.raises(SystemExit, match="nope"):
         orch.task_folders({"repo_path": "../xarray"}, ["nope"])
 

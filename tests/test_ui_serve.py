@@ -98,12 +98,15 @@ def test_cost_estimate_uses_earlier_paid_attempts(tmp_path, monkeypatch):
     from ui import build_console
     monkeypatch.setattr(build_console, "ROOT", tmp_path)
     cfg = {"models": {"paid": {"price_in_per_m": 1, "price_out_per_m": 2}, "scripted": {}}}
-    assert build_console.token_guess(cfg) == {**build_console.FALLBACK_TOKENS, "attempts": 0}
+    assert build_console.token_guess(cfg) == {**build_console.FALLBACK_TOKENS, "attempts": 0, "models": {}}
     for i, (model, tin) in enumerate([("paid", 100), ("paid", 300), ("scripted", 9999)]):
         a = tmp_path / "runs" / f"r{i}" / "tasks" / "x" / "attempts" / model
         a.mkdir(parents=True)
         (a / "attempt.json").write_text(json.dumps({"tokens_in": tin, "tokens_out": 10}))
-    assert build_console.token_guess(cfg) == {"in": 200, "out": 10, "attempts": 2}
+        (a / "details.json").write_text(json.dumps({"tokens_cached": tin // 2, "limits": {"max_steps": 40 + 40 * i}}))
+    assert build_console.token_guess(cfg) == {
+        "in": 200, "out": 10, "attempts": 2,
+        "models": {"paid": {"in": 200, "out": 10, "cachedShare": 0.5, "steps": 60, "attempts": 2}}}
 
 
 def test_shutting_the_console_down_stops_the_run_and_waits_for_cleanup(runner, monkeypatch):

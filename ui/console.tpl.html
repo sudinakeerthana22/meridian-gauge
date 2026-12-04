@@ -380,10 +380,22 @@ function schedule(){
   }
   return {plan,end:clock,per};
 }
+// One attempt's likely cost for a model with no result on a task yet: its own earlier attempts
+// when it has some (else the average paid attempt), input scaled to the step limit picked (each step
+// resends the conversation, so input grows about with the square of the steps, output with the
+// steps), and cached input at the model's cached price.
+function guessCost(m){
+  const mm=MK[m], g=DATA.tokenGuess||{}, own=(g.models||{})[m], base=own||g;
+  if(!mm.price||!base||!base.in) return 0;
+  const r=base.steps?Math.max(0.25,Math.min(4,S.cfg.steps/base.steps)):1;
+  const tin=base.in*r*r, tout=base.out*r, share=own?own.cachedShare:0;
+  const cachedPrice=mm.cached??mm.price[0];
+  return (tin*(1-share)*mm.price[0]+tin*share*cachedPrice+tout*mm.price[1])/1e6;
+}
 function estimate(){
   const sc=schedule(), rows=selModels().map(m=>{
     const mm=MK[m]; let cost=0;
-    const g=DATA.tokenGuess, guess=mm.price&&g?Math.min((g.in*mm.price[0]+g.out*mm.price[1])/1e6, S.cfg.cap):0;
+    const guess=mm.price?Math.min(guessCost(m), S.cfg.cap):0;
     let guessed=0;
     for(const t of selTasks()){ const c=cell(m,t);
       if(c && c.s!=="unscored") cost+= mm.group==="self"?0:Math.min(c.usd, mm.group==="api"?S.cfg.cap:Infinity);
@@ -446,7 +458,7 @@ function renderPlan(){
         <div style="text-align:right"><div class="eyebrow">${real?"Elapsed":"Wall time"}</div><div class="big">${dur(e.time)}</div></div>
       </div>
       ${e.rows.map(r=>`<div class="est-row"><span class="sw" style="background:var(${MK[r.m].color})"></span><span>${esc(r.m)}</span><span class="v">${MK[r.m].group==="self"?"free":usd(r.cost)}</span><span class="v">${dur(r.time)}</span></div>`).join("")}
-      <p class="note">${real?"What this run has really spent: graded attempts plus the one running, at the prices in config.yaml.":LIVE?(e.rows.some(r=>r.guessed)?`Estimate. Attempts with no result yet use the average token use of ${DATA.tokenGuess.attempts?`${DATA.tokenGuess.attempts} earlier paid attempts`:"a typical attempt"} (${tok(DATA.tokenGuess.in)} in, ${tok(DATA.tokenGuess.out)} out) at each model's price, capped at ${usd(S.cfg.cap)} each; real use varies by model.`:"From earlier results of these tasks in this folder."):"From the recorded attempts on these tasks."} Free models cost no tokens.</p>
+      <p class="note">${real?"What this run has really spent: graded attempts plus the one running, at the prices in config.yaml.":LIVE?(e.rows.some(r=>r.guessed)?`Estimate. Attempts with no result yet use that model's own earlier attempts where it has some (else the average of ${DATA.tokenGuess.attempts?`${DATA.tokenGuess.attempts} earlier paid attempts`:"a typical attempt"}), scaled to ${S.cfg.steps} steps, with cached input at its cached price, capped at ${usd(S.cfg.cap)} each. A model that stops early costs less.`:"From earlier results of these tasks in this folder."):"From the recorded attempts on these tasks."} Free models cost no tokens.</p>
     </div>
     ${cta}
   </div></section>`;
@@ -598,7 +610,7 @@ function viewConfig(){
         <div>${ICON.lock}<span>Sandbox: <span class="mono">${esc(REPO.image)}</span>, network ${esc(REPO.network)}, graded in a fresh container. The model never sees the hidden tests or the real fix, and has no MCP access.</span></div>
         <div>${ICON.lock}<span>Cost basis: logged tokens × the prices in config.yaml, the same for every model.</span></div>
       </div></div>
-    ${d.length?`<div class="warnbox">${ICON.warn}<span>This demo replays the recorded attempts, which used ${d.join(", ")}. The commands below use your settings; the replay and report do not change.</span></div>`:""}
+    ${d.length&&!LIVE?`<div class="warnbox">${ICON.warn}<span>This demo replays the recorded attempts, which used ${d.join(", ")}. The commands below use your settings; the replay and report do not change.</span></div>`:""}
     <div class="code-head"><div class="eyebrow">Equivalent commands</div><button class="btn small" id="copyCmd">${ICON.copy} Copy</button></div>
     <pre class="code" id="cmd">${commands()||'<span class="cm"># Select at least one model</span>'}</pre>
   </div>
@@ -809,8 +821,10 @@ function reportData(){
   const uniq=Object.fromEntries(ms.map(m=>[m,[...solvedSets[m]].filter(t=>ms.every(o=>o===m||!solvedSets[o].has(t)))]));
   return {ts,ms,M,ran,any,none,uniq,spend:M.reduce((a,x)=>a+(MK[x.m].group==="self"?0:x.cost),0),hours:M.reduce((a,x)=>a+x.secTotal,0)/3600};
 }
-function findings(R){
+function findings(all){
+  const R={...all,M:all.M.filter(x=>x.n)};   // a model with no graded attempt yet is left out
   const out=[], by=f=>[...R.M].sort(f);
+  const waiting=all.M.filter(x=>!x.n&&!x.unscored).map(x=>x.m);
   if(!R.M.some(x=>x.n)) return ["No graded attempts yet for the selected tasks and models. Pick the tasks and models this run used (steps 2 and 3), or wait for the run to finish."];
   const best=by((a,b)=>b.rate-a.rate||a.cpa-b.cpa)[0];
   out.push(`<b>${esc(best.m)}</b> solved the most: ${best.solved} of ${best.n} (${Math.round(best.rate*100)}%).`);
@@ -823,7 +837,8 @@ function findings(R){
   if(R.ran.length<R.ts.length) out.push(`${R.ts.length-R.ran.length} selected task${R.ts.length-R.ran.length>1?"s have":" has"} no results yet.`);
   out.push(`${R.any.length} of ${R.ran.length} attempted tasks were solved by at least one model; ${R.none.length} by none${R.none.length&&R.none.length<=6?` (${R.none.map(t=>`<span class="mono">${t}</span>`).join(", ")})`:""}.`);
   const u=R.ms.filter(m=>R.uniq[m].length).map(m=>`${esc(m)} ${R.uniq[m].length}`); if(u.length&&R.ms.length>1) out.push(`Tasks only one model solved: ${u.join(", ")}.`);
-  const un=R.M.filter(x=>x.unscored); un.forEach(x=>out.push(`${esc(x.m)}: ${x.unscored} attempt${x.unscored>1?"s":""} not counted (lost to a hosting error, or grading did not finish); its rates use ${x.n} attempts. Start the run again with the same name to re-run them.`));
+  if(waiting.length) out.push(`No graded attempts yet for ${waiting.map(m=>`<b>${esc(m)}</b>`).join(", ")}: left out of the charts and findings.`);
+  const un=all.M.filter(x=>x.unscored); un.forEach(x=>out.push(`${esc(x.m)}: ${x.unscored} attempt${x.unscored>1?"s":""} not counted (lost to a hosting error, or grading did not finish); its rates use ${x.n} attempts. Start the run again with the same name to re-run them.`));
   return out;
 }
 function niceMax(v){ const e=Math.pow(10,Math.floor(Math.log10(v))), f=v/e; return e*([1,2,2.5,4,5,8,10].find(n=>n>=f-1e-9)||10); }
@@ -914,8 +929,10 @@ function viewReport(){
   </div>`;
 }
 function drawReport(){
-  if(S.step!=="report"||S.run.state!=="done") return;
-  const R=reportData(); const pct=(v,ax)=>Math.round(v*100)+"%";
+  // also while a live run is going and the report is open ("Report on results so far")
+  if(S.step!=="report"||(S.run.state!=="done"&&!S.run.peek)) return;
+  const all=reportData(), R={...all,M:all.M.filter(x=>x.n)};  // charts: only models with graded attempts
+  const pct=(v,ax)=>Math.round(v*100)+"%";
   chartBars("chSolve",R,m=>m.rate,(v,ax)=>pct(v),"Solve rate",1,m=>`${m.solved}/${m.n} · ${pct(m.rate)}`);
   chartScatter("chScatter",R);
   chartBars("chTime",R,m=>m.sec/60,(v,ax)=>ax?Math.round(v)+"m":v.toFixed(1)+" min","Minutes per attempt");

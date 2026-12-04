@@ -1,0 +1,31 @@
+{
+ "task_id": "b17afe2109",
+ "commit": "b17afe2109a7e78740ac49370d65dfc27d650072",
+ "parent": "caba01cc1baa00e10b6a47bdb34acd3d88a260b1",
+ "test_files": [
+  "xarray/tests/test_datatree.py",
+  "xarray/tests/test_treenode.py"
+ ],
+ "hidden_tests": [
+  "xarray/tests/test_datatree.py::TestContains::test_contains_double_leading_slash",
+  "xarray/tests/test_datatree.py::TestContains::test_contains_path[./a]",
+  "xarray/tests/test_datatree.py::TestContains::test_contains_path[/a/b]",
+  "xarray/tests/test_datatree.py::TestContains::test_contains_path[a//b]",
+  "xarray/tests/test_datatree.py::TestContains::test_contains_path[a/]",
+  "xarray/tests/test_datatree.py::TestContains::test_contains_path[a/b/v]",
+  "xarray/tests/test_datatree.py::TestContains::test_contains_path[a/b]",
+  "xarray/tests/test_datatree.py::TestContains::test_contains_path[a/x]",
+  "xarray/tests/test_datatree.py::TestContains::test_contains_path[c/../a]",
+  "xarray/tests/test_datatree.py::TestContains::test_contains_relative_to_child",
+  "xarray/tests/test_datatree.py::TestContains::test_contains_self[.]",
+  "xarray/tests/test_datatree.py::TestContains::test_contains_self[/]",
+  "xarray/tests/test_datatree.py::TestContains::test_contains_self[]",
+  "xarray/tests/test_datatree.py::TestContains::test_not_contains_path[a/b/v/..]",
+  "xarray/tests/test_datatree.py::TestContains::test_not_contains_path[a/b/v/x]",
+  "xarray/tests/test_datatree.py::TestGetItem::test_getitem_path_past_variable",
+  "xarray/tests/test_treenode.py::test_nodepath_double_leading_slash[segments0]",
+  "xarray/tests/test_treenode.py::test_nodepath_double_leading_slash[segments1]",
+  "xarray/tests/test_treenode.py::test_nodepath_double_leading_slash[segments2]",
+  "xarray/tests/test_treenode.py::test_nodepath_double_leading_slash[segments3]"
+ ]
+}

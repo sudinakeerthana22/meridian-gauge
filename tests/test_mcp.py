@@ -147,10 +147,10 @@ def make_attempt(run, task, model, solved, cost=0.01, minutes=2.0):
     return out
 
 
-def test_sandbox_server_lists_the_ten_tasks(server_env):
+def test_sandbox_server_lists_the_tasks(server_env):
     from mcp_servers import xarray_sandbox as xs
     out = xs.list_tasks()
-    assert len(out["tasks"]) == 10 and out["tasks"][0]["answer_key_built"] is False
+    assert len(out["tasks"]) == 13 and out["tasks"][0]["answer_key_built"] is False
 
 
 def test_sandbox_server_shows_an_attempt_and_refuses_paths_outside_the_run(server_env):
@@ -376,7 +376,7 @@ def test_the_console_is_built_from_run_folders_and_written_with_the_report(serve
     cells = data["cells"]["gpt-oss-20b"]
     assert cells["b3f5db3728"]["s"] == "passed" and cells["b3f5db3728"]["k"] == "1/1"
     assert cells["219292f5c8"]["c"] == "made no code changes"
-    assert len(data["tasks"]) == 10 and data["funnel"]["attempted"] == 2
+    assert len(data["tasks"]) == 13 and data["funnel"]["attempted"] == 2
     assert next(t for t in data["tasks"] if t["id"] == "b3f5db3728")["title"].startswith("Use `._data`")
     files = report.write_report("")
     html = Path(files["console_html"]).read_text()
