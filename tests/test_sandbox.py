@@ -153,9 +153,9 @@ def test_grade_records_runtime_errors_and_timeouts():
 
 # ---------- tasks and settings ----------
 
-def test_all_ten_tasks_load():
+def test_all_thirteen_tasks_load():
     folders = sorted(p for p in TASKS.iterdir() if p.is_dir())
-    assert len(folders) == 10
+    assert len(folders) == 13
     for f in folders:
         t = sandbox.Task.load(f)
         assert t.full_id == f"xarray-{f.name}"

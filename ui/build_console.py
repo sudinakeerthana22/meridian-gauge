@@ -101,6 +101,8 @@ def model_meta(name: str, cfg: dict, proxy: bool) -> dict:
     return {"key": name, "short": name if len(name) <= 12 else name[:11] + "…",
             "id": m.get("model", name), "group": group, "where": where,
             "price": None if free else price,
+            # cached-input price, when the host gives one (None: all input at the input price)
+            "cached": None if free or m.get("price_cached_per_m") is None else float(m["price_cached_per_m"]),
             "sampling": f"T {m['temperature']}" if m.get("temperature") is not None else "host default"}
 
 
@@ -109,19 +111,34 @@ FALLBACK_TOKENS = {"in": 700_000, "out": 15_000}  # a typical gpt-oss-20b attemp
 
 def token_guess(cfg: dict) -> dict:
     """Average tokens per paid attempt over every run folder, to estimate the cost of models and
-    tasks that have no result yet. Falls back to a typical attempt when there is none."""
+    tasks that have no result yet: over all paid models ("in", "out", "attempts"), and per model
+    ("models"), with the share of input the host served from its cache and the step limit those
+    attempts ran under, so the console can scale the guess to the steps picked. Falls back to a
+    typical attempt when there is none."""
     paid = {n for n, m in (cfg.get("models") or {}).items()
             if float(m.get("price_in_per_m", 0) or 0) or float(m.get("price_out_per_m", 0) or 0)}
     tin = tout = n = 0
+    per: dict[str, dict] = {}
     for path in (ROOT / "runs").glob("*/tasks/*/attempts/*/attempt.json"):
-        if path.parent.name not in paid:
+        model = path.parent.name
+        if model not in paid:
             continue
         a = _json(path) or {}
-        if a.get("tokens_in"):
-            tin += int(a["tokens_in"]); tout += int(a.get("tokens_out") or 0); n += 1
+        if not a.get("tokens_in"):
+            continue
+        tin += int(a["tokens_in"]); tout += int(a.get("tokens_out") or 0); n += 1
+        d = _json(path.parent / "details.json") or {}
+        steps = ((d.get("limits") or {}).get("max_steps")) or 50
+        m = per.setdefault(model, {"in": 0, "out": 0, "cached": 0, "steps": 0, "attempts": 0})
+        m["in"] += int(a["tokens_in"]); m["out"] += int(a.get("tokens_out") or 0)
+        m["cached"] += int(d.get("tokens_cached") or 0); m["steps"] += int(steps); m["attempts"] += 1
     if not n:
-        return {**FALLBACK_TOKENS, "attempts": 0}
-    return {"in": tin // n, "out": tout // n, "attempts": n}
+        return {**FALLBACK_TOKENS, "attempts": 0, "models": {}}
+    models = {k: {"in": v["in"] // v["attempts"], "out": v["out"] // v["attempts"],
+                  "cachedShare": round(v["cached"] / v["in"], 3) if v["in"] else 0,
+                  "steps": round(v["steps"] / v["attempts"]), "attempts": v["attempts"]}
+              for k, v in per.items()}
+    return {"in": tin // n, "out": tout // n, "attempts": n, "models": models}
 
 
 def build_data(cfg: dict, run_dirs: list[Path], all_models: bool = False) -> dict:

@@ -1,0 +1,11 @@
+{
+ "task_id": "e8b41fe7e9",
+ "commit": "e8b41fe7e94f7a6d33f87f61a76fd1d579d8f3d6",
+ "parent": "3c9217e2b3826e6973632be48db5ffd9206cd966",
+ "test_files": [
+  "xarray/tests/test_range_index.py"
+ ],
+ "hidden_tests": [
+  "xarray/tests/test_range_index.py::test_range_index_empty_slice"
+ ]
+}

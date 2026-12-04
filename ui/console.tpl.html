@@ -380,10 +380,22 @@ function schedule(){
   }
   return {plan,end:clock,per};
 }
+// One attempt's likely cost for a model with no result on a task yet: its own earlier attempts
+// when it has some (else the average paid attempt), input scaled to the step limit picked (each step
+// resends the conversation, so input grows about with the square of the steps, output with the
+// steps), and cached input at the model's cached price.
+function guessCost(m){
+  const mm=MK[m], g=DATA.tokenGuess||{}, own=(g.models||{})[m], base=own||g;
+  if(!mm.price||!base||!base.in) return 0;
+  const r=base.steps?Math.max(0.25,Math.min(4,S.cfg.steps/base.steps)):1;
+  const tin=base.in*r*r, tout=base.out*r, share=own?own.cachedShare:0;
+  const cachedPrice=mm.cached??mm.price[0];
+  return (tin*(1-share)*mm.price[0]+tin*share*cachedPrice+tout*mm.price[1])/1e6;
+}
 function estimate(){
   const sc=schedule(), rows=selModels().map(m=>{
     const mm=MK[m]; let cost=0;
-    const g=DATA.tokenGuess, guess=mm.price&&g?Math.min((g.in*mm.price[0]+g.out*mm.price[1])/1e6, S.cfg.cap):0;
+    const guess=mm.price?Math.min(guessCost(m), S.cfg.cap):0;
     let guessed=0;
     for(const t of selTasks()){ const c=cell(m,t);
       if(c && c.s!=="unscored") cost+= mm.group==="self"?0:Math.min(c.usd, mm.group==="api"?S.cfg.cap:Infinity);
@@ -446,7 +458,7 @@ function renderPlan(){
         <div style="text-align:right"><div class="eyebrow">${real?"Elapsed":"Wall time"}</div><div class="big">${dur(e.time)}</div></div>
       </div>
       ${e.rows.map(r=>`<div class="est-row"><span class="sw" style="background:var(${MK[r.m].color})"></span><span>${esc(r.m)}</span><span class="v">${MK[r.m].group==="self"?"free":usd(r.cost)}</span><span class="v">${dur(r.time)}</span></div>`).join("")}
-      <p class="note">${real?"What this run has really spent: graded attempts plus the one running, at the prices in config.yaml.":LIVE?(e.rows.some(r=>r.guessed)?`Estimate. Attempts with no result yet use the average token use of ${DATA.tokenGuess.attempts?`${DATA.tokenGuess.attempts} earlier paid attempts`:"a typical attempt"} (${tok(DATA.tokenGuess.in)} in, ${tok(DATA.tokenGuess.out)} out) at each model's price, capped at ${usd(S.cfg.cap)} each; real use varies by model.`:"From earlier results of these tasks in this folder."):"From the recorded attempts on these tasks."} Free models cost no tokens.</p>
+      <p class="note">${real?"What this run has really spent: graded attempts plus the one running, at the prices in config.yaml.":LIVE?(e.rows.some(r=>r.guessed)?`Estimate. Attempts with no result yet use that model's own earlier attempts where it has some (else the average of ${DATA.tokenGuess.attempts?`${DATA.tokenGuess.attempts} earlier paid attempts`:"a typical attempt"}), scaled to ${S.cfg.steps} steps, with cached input at its cached price, capped at ${usd(S.cfg.cap)} each. A model that stops early costs less.`:"From earlier results of these tasks in this folder."):"From the recorded attempts on these tasks."} Free models cost no tokens.</p>
     </div>
     ${cta}
   </div></section>`;
@@ -598,7 +610,7 @@ function viewConfig(){
         <div>${ICON.lock}<span>Sandbox: <span class="mono">${esc(REPO.image)}</span>, network ${esc(REPO.network)}, graded in a fresh container. The model never sees the hidden tests or the real fix, and has no MCP access.</span></div>
         <div>${ICON.lock}<span>Cost basis: logged tokens × the prices in config.yaml, the same for every model.</span></div>
       </div></div>
-    ${d.length?`<div class="warnbox">${ICON.warn}<span>This demo replays the recorded attempts, which used ${d.join(", ")}. The commands below use your settings; the replay and report do not change.</span></div>`:""}
+    ${d.length&&!LIVE?`<div class="warnbox">${ICON.warn}<span>This demo replays the recorded attempts, which used ${d.join(", ")}. The commands below use your settings; the replay and report do not change.</span></div>`:""}
     <div class="code-head"><div class="eyebrow">Equivalent commands</div><button class="btn small" id="copyCmd">${ICON.copy} Copy</button></div>
     <pre class="code" id="cmd">${commands()||'<span class="cm"># Select at least one model</span>'}</pre>
   </div>
