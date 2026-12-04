@@ -809,8 +809,10 @@ function reportData(){
   const uniq=Object.fromEntries(ms.map(m=>[m,[...solvedSets[m]].filter(t=>ms.every(o=>o===m||!solvedSets[o].has(t)))]));
   return {ts,ms,M,ran,any,none,uniq,spend:M.reduce((a,x)=>a+(MK[x.m].group==="self"?0:x.cost),0),hours:M.reduce((a,x)=>a+x.secTotal,0)/3600};
 }
-function findings(R){
+function findings(all){
+  const R={...all,M:all.M.filter(x=>x.n)};   // a model with no graded attempt yet is left out
   const out=[], by=f=>[...R.M].sort(f);
+  const waiting=all.M.filter(x=>!x.n&&!x.unscored).map(x=>x.m);
   if(!R.M.some(x=>x.n)) return ["No graded attempts yet for the selected tasks and models. Pick the tasks and models this run used (steps 2 and 3), or wait for the run to finish."];
   const best=by((a,b)=>b.rate-a.rate||a.cpa-b.cpa)[0];
   out.push(`<b>${esc(best.m)}</b> solved the most: ${best.solved} of ${best.n} (${Math.round(best.rate*100)}%).`);
@@ -823,7 +825,8 @@ function findings(R){
   if(R.ran.length<R.ts.length) out.push(`${R.ts.length-R.ran.length} selected task${R.ts.length-R.ran.length>1?"s have":" has"} no results yet.`);
   out.push(`${R.any.length} of ${R.ran.length} attempted tasks were solved by at least one model; ${R.none.length} by none${R.none.length&&R.none.length<=6?` (${R.none.map(t=>`<span class="mono">${t}</span>`).join(", ")})`:""}.`);
   const u=R.ms.filter(m=>R.uniq[m].length).map(m=>`${esc(m)} ${R.uniq[m].length}`); if(u.length&&R.ms.length>1) out.push(`Tasks only one model solved: ${u.join(", ")}.`);
-  const un=R.M.filter(x=>x.unscored); un.forEach(x=>out.push(`${esc(x.m)}: ${x.unscored} attempt${x.unscored>1?"s":""} not counted (lost to a hosting error, or grading did not finish); its rates use ${x.n} attempts. Start the run again with the same name to re-run them.`));
+  if(waiting.length) out.push(`No graded attempts yet for ${waiting.map(m=>`<b>${esc(m)}</b>`).join(", ")}: left out of the charts and findings.`);
+  const un=all.M.filter(x=>x.unscored); un.forEach(x=>out.push(`${esc(x.m)}: ${x.unscored} attempt${x.unscored>1?"s":""} not counted (lost to a hosting error, or grading did not finish); its rates use ${x.n} attempts. Start the run again with the same name to re-run them.`));
   return out;
 }
 function niceMax(v){ const e=Math.pow(10,Math.floor(Math.log10(v))), f=v/e; return e*([1,2,2.5,4,5,8,10].find(n=>n>=f-1e-9)||10); }
@@ -914,8 +917,10 @@ function viewReport(){
   </div>`;
 }
 function drawReport(){
-  if(S.step!=="report"||S.run.state!=="done") return;
-  const R=reportData(); const pct=(v,ax)=>Math.round(v*100)+"%";
+  // also while a live run is going and the report is open ("Report on results so far")
+  if(S.step!=="report"||(S.run.state!=="done"&&!S.run.peek)) return;
+  const all=reportData(), R={...all,M:all.M.filter(x=>x.n)};  // charts: only models with graded attempts
+  const pct=(v,ax)=>Math.round(v*100)+"%";
   chartBars("chSolve",R,m=>m.rate,(v,ax)=>pct(v),"Solve rate",1,m=>`${m.solved}/${m.n} · ${pct(m.rate)}`);
   chartScatter("chScatter",R);
   chartBars("chTime",R,m=>m.sec/60,(v,ax)=>ax?Math.round(v)+"m":v.toFixed(1)+" min","Minutes per attempt");
