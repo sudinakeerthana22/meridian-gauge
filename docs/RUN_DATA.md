@@ -61,6 +61,15 @@ When the host says what it charged (DeepInfra: `usage.estimated_cost`), each cal
 Data warnings compare the two per model (a gap over 10% is flagged). The cost cap still uses
 `cost_usd`, worked out from the config prices.
 
+### What the model is told about its budget
+
+The system prompt states the attempt's step, time and cost limits, and the last tool result of
+each step ends with what is left, e.g. `[Budget: step 31 of 80 used · 52 min left · $4.10 of $10.00 left]`
+(in `transcript.jsonl`). Once, at half the steps, a model that has not changed any source file
+(test files and scratch files in the top folder do not count) gets one reminder to make its
+change; `details.json` records it as `halfway_reminder`. `gateway_calls.jsonl` has an
+`{"type": "attempt_start", "attempt": ...}` line where each attempt starts.
+
 ### Cost
 
 `cost_usd` is charged per call: input at `price_in_per_m`, output at `price_out_per_m`, and, when
