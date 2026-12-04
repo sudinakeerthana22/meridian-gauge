@@ -4,10 +4,10 @@ github_repo: pydata/xarray     # the same repository on GitHub (the task builder
 run_dir: runs/run-01
 
 # Same budgets for every model (guide step 4).
-budgets:
-  max_steps: 50
-  max_minutes: 60
-  max_cost_usd: 2.0
+budgets:                        # the same for every model; the model is told them (coding_agent/loop.py)
+  max_steps: 80
+  max_minutes: 150                # slow hosts and long thinking (Qwen3.8-Max took ~80 s a step)
+  max_cost_usd: 10.0              # frontier models: ~$0.15-0.20 a step without a cache discount
   command_timeout_seconds: 180
   max_retry_wait_seconds: 300   # per model call: how long to wait out rate limits before giving up
   request_timeout_seconds: 900  # per model call: how long one call may take (a long thinking step on a
@@ -23,12 +23,13 @@ sandbox:
   test_timeout_seconds: 1200  # one full test run during the answer key or grading
 
 # Models the run uses, by name from the list below.
-run_models:                   # the five models for the final run (gpt-oss-20b stays defined: the
+run_models:                   # the models for the final run (gpt-oss-20b stays defined: the
   - gpt-oss-120b              # task builder and reporter use it, and earlier runs used it)
   - gemma-4-31b
   - qwen3.8-27b
   - qwen3.8-max
   - glm-5.3
+  - claude-opus-5-5           # frontier reference, through the same agent loop
 
 # All of them are served by DeepInfra (pay per token). Prices are DeepInfra's, per 1M tokens,
 # checked 2026-11-30: confirm them on each model's page before a paid run.
@@ -89,6 +90,15 @@ models:
     price_in_per_m: 0.563
     price_out_per_m: 2.50
     price_cached_per_m: 0.125
+  # Frontier reference (closed weights, a DeepInfra Partner model), run through the same agent,
+  # sandbox and limits as the open-weight models. Prices from its DeepInfra page, 2026-12-03.
+  claude-opus-5-5:
+    model: anthropic/claude-opus-5-5
+    base_url: https://api.deepinfra.com/v1/openai
+    api_key_env: DEEPINFRA_API_KEY
+    price_in_per_m: 4.00
+    price_out_per_m: 20.00
+    price_cached_per_m: 0.20
 
 # Send every call through the LiteLLM proxy (gateway/README.md, "Going through LiteLLM").
 # Make the proxy's config from this file: python -m gateway.litellm_config config.yaml > litellm_config.yaml

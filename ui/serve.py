@@ -173,6 +173,9 @@ def live_progress(log: Path, attempt: str) -> dict:
                     x = json.loads(line)
                 except ValueError:
                     continue
+                if x.get("type") == "attempt_start" and x.get("attempt") == attempt:
+                    steps, cost, last = 0, 0.0, None   # a new try: count from here
+                    continue
                 if x.get("attempt") == attempt and "model_requested" in x:
                     steps += 1
                     cost += x.get("cost_usd") or 0

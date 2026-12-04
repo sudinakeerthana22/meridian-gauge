@@ -157,6 +157,17 @@ class Grader:
         return grade_patch(task, self.settings, key, patch, model, out)
 
 
+def _mark_attempt_start(log: Path, label: str) -> None:
+    """A line in the call log where an attempt starts, so the console's live step and cost count
+    only this try, not an earlier one of the same task and model."""
+    try:
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "attempt_start", "attempt": label,
+                                 "time": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())}) + "\n")
+    except OSError:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m orchestrator", description=__doc__.splitlines()[0])
     p.add_argument("config", nargs="?", default="config.yaml")
@@ -233,6 +244,7 @@ def main(argv: list[str] | None = None) -> int:
                     r = json.loads((out / "result.json").read_text())
                 else:
                     print(f"{label}: running")
+                    _mark_attempt_start(run_dir / "gateway_calls.jsonl", label)
                     try:
                         r = run_one(task, model, gateway, settings, key, out, limits, task_md, grader,
                                     task_source=task_source)

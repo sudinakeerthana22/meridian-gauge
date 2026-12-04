@@ -5,8 +5,9 @@ import subprocess
 
 import pytest
 
-from coding_agent import (NUDGE, SYSTEM_PROMPT, TOOL_NAMES, CommandResult, DockerSandbox, Limits,
-                   ModelReply, ToolCall, run_attempt, safe_path)
+from coding_agent import (HALFWAY_REMINDER, NUDGE, SYSTEM_PROMPT, TOOL_NAMES, CommandResult,
+                          DockerSandbox, Limits, ModelReply, ToolCall, run_attempt, safe_path,
+                          system_prompt)
 from coding_agent.tools import run_tool, truncate
 
 
@@ -78,7 +79,8 @@ def test_finish_ends_the_attempt():
     model = ScriptedModel(reply(call("finish", summary="done")))
     r = run_attempt("Fix it.", FakeSandbox(), model)
     assert r.ended == "finished" and r.steps == 1 and r.summary == "done"
-    assert r.messages[0] == {"role": "system", "content": SYSTEM_PROMPT}
+    assert r.messages[0] == {"role": "system", "content": system_prompt(Limits())}
+    assert r.messages[0]["content"].startswith(SYSTEM_PROMPT)
     assert r.messages[1] == {"role": "user", "content": "Fix it."}
 
 
@@ -86,7 +88,7 @@ def test_same_instructions_and_tools_every_time():
     model = ScriptedModel(reply(call("finish")))
     run_attempt("A", FakeSandbox(), model)
     messages, tools = model.seen[0]
-    assert messages[0]["content"] == SYSTEM_PROMPT
+    assert messages[0]["content"] == system_prompt(Limits())
     assert [t["function"]["name"] for t in tools] == ["run", "read", "write", "replace", "finish"]
     assert TOOL_NAMES == ["run", "read", "write", "replace", "finish"]
 
@@ -98,8 +100,8 @@ def test_tool_output_goes_back_to_the_model():
     assert r.ended == "finished" and r.steps == 2
     assert sb.commands == [("pytest -q", 180)]
     tool_msgs = [m for m in r.messages if m["role"] == "tool"]
-    assert tool_msgs[0] == {"role": "tool", "tool_call_id": "call_1_run",
-                            "content": "exit code 0\n3 passed"}
+    assert tool_msgs[0]["tool_call_id"] == "call_1_run"
+    assert tool_msgs[0]["content"].startswith("exit code 0\n3 passed\n\n[Budget: step 1 of 50 used")
 
 
 def test_step_limit():
@@ -167,7 +169,7 @@ def test_long_tool_output_is_cut_to_the_end():
     model = ScriptedModel(reply(call("run", command="pytest")), reply(call("finish")))
     r = run_attempt("t", sb, model, Limits(max_tool_output_chars=20))
     out = [m for m in r.messages if m["role"] == "tool"][0]["content"]
-    assert out.endswith("FAILED test_foo") and "characters cut" in out
+    assert out.split("\n\n[Budget:")[0].endswith("FAILED test_foo") and "characters cut" in out
 
 
 def test_finish_after_other_tools_runs_them_first():
@@ -410,3 +412,49 @@ def test_daily_quota_is_not_waited_out():
     with pytest.raises(HostError):
         call_with_retries(flaky([err]), sleep=waits.append)
     assert waits == []  # stops at once: the allowance only resets the next day
+
+
+# ---------- the budget the model is told, and the halfway reminder ----------
+
+def test_the_model_is_told_its_budget_and_sees_what_is_left_after_each_step():
+    model = ScriptedModel(reply(call("read", 1, path="a.py"), call("read", 2, path="a.py"), cost=0.5),
+                          reply(call("finish", 3)))
+    r = run_attempt("t", FakeSandbox({"a.py": "x"}), model, Limits(max_steps=80, max_minutes=90,
+                                                                     max_cost_usd=10))
+    assert "at most 80 steps" in r.messages[0]["content"] and "90 minutes and $10.00" in r.messages[0]["content"]
+    tools = [m["content"] for m in r.messages if m["role"] == "tool"]
+    assert "[Budget:" not in tools[0]                     # once per step, after its last tool
+    assert tools[1].endswith("[Budget: step 1 of 80 used · 90 min left · $9.50 of $10.00 left]")
+
+
+class ChangeAwareSandbox(FakeSandbox):
+    """Answers the halfway check with git status lines."""
+    def __init__(self, status):
+        super().__init__({"a.py": "x"})
+        self.status = status
+
+    def run(self, command, timeout):
+        if "git status --porcelain" in command:
+            self.commands.append((command, timeout))
+            return CommandResult(0, self.status, False)
+        return super().run(command, timeout)
+
+
+def test_halfway_reminder_once_when_no_source_file_changed():
+    model = ScriptedModel(reply(call("read", path="a.py")))
+    # only a scratch script at the top and a test file: not source changes
+    sb = ChangeAwareSandbox("?? reproduce.py\n M xarray/tests/test_x.py\n")
+    r = run_attempt("t", sb, model, Limits(max_steps=10))
+    reminders = [m for m in r.messages if m.get("content") == HALFWAY_REMINDER]
+    assert len(reminders) == 1 and r.ended == "step_limit"
+    idx = r.messages.index(reminders[0])
+    assert sum(1 for m in r.messages[:idx] if m["role"] == "assistant") == 5   # after step 5 of 10
+    assert r.details()["halfway_reminder"] is True
+
+
+def test_no_halfway_reminder_once_a_source_file_changed():
+    model = ScriptedModel(reply(call("read", path="a.py")))
+    sb = ChangeAwareSandbox(" M xarray/core/dataset.py\n?? reproduce.py\n")
+    r = run_attempt("t", sb, model, Limits(max_steps=10))
+    assert not any(m.get("content") == HALFWAY_REMINDER for m in r.messages)
+    assert r.details()["halfway_reminder"] is False

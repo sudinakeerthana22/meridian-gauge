@@ -187,3 +187,15 @@ def test_the_live_console_shows_every_run_with_results(tmp_path):
     os.utime(tmp_path / "old" / "tasks/x/attempts/m/result.json", (1, 1))
     assert [p.name for p in serve.result_folders(tmp_path)] == ["old", "new"]   # oldest first, empty skipped
     assert serve.result_folders(tmp_path / "missing") == []
+
+
+def test_live_progress_counts_only_the_current_try(tmp_path):
+    import json
+    log = tmp_path / "gateway_calls.jsonl"
+    lines = [{"type": "attempt_start", "attempt": "xarray-a / m", "time": "t0"},
+             {"model_requested": "m", "attempt": "xarray-a / m", "cost_usd": 5.0, "time": "t1"},
+             {"type": "attempt_start", "attempt": "xarray-a / m", "time": "t2"},    # tried again
+             {"model_requested": "m", "attempt": "xarray-a / m", "cost_usd": 0.25, "time": "t3"},
+             {"type": "attempt_start", "attempt": "xarray-b / m", "time": "t4"}]
+    log.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    assert serve.live_progress(log, "xarray-a / m") == {"steps": 1, "cost": 0.25, "last_call": "t3"}

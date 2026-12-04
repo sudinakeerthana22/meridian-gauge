@@ -12,6 +12,7 @@ from typing import Callable
 
 from .model_client import ModelClient
 from .sandbox import Sandbox
+from .sandbox import Sandbox as _Sandbox  # noqa: F401  (type of the halfway check)
 from .tools import TOOL_SPECS, finish_summary, run_tool, truncate
 
 SYSTEM_PROMPT = (
@@ -20,6 +21,42 @@ SYSTEM_PROMPT = (
     "When you are done, call finish."
 )
 NUDGE = "Use a tool, or call finish."
+# Every model is told its budget, and sees what is left after each step: without it, models
+# spent their whole budget exploring and never started the change (Dec 2026 runs).
+BUDGET_PROMPT = (
+    "Your budget for this task: at most {steps} steps (one step is one reply from you), "
+    "{minutes:g} minutes and ${cost:.2f}. After each step you will see what is left. "
+    "Explore only as much as you need, then make the change and test it: a change that is not "
+    "made by the end scores nothing."
+)
+HALFWAY_REMINDER = (
+    "You have used half of your steps and have not changed any source file yet. "
+    "Make your change now, then test it."
+)
+
+
+def system_prompt(limits: "Limits") -> str:
+    return SYSTEM_PROMPT + " " + BUDGET_PROMPT.format(
+        steps=limits.max_steps, minutes=limits.max_minutes, cost=limits.max_cost_usd)
+
+
+def budget_line(steps: int, limits: "Limits", minutes_used: float, cost: float) -> str:
+    left = max(limits.max_minutes - minutes_used, 0)
+    return (f"[Budget: step {steps} of {limits.max_steps} used · {left:.0f} min left · "
+            f"${max(limits.max_cost_usd - cost, 0):.2f} of ${limits.max_cost_usd:.2f} left]")
+
+
+def changed_source_files(sandbox: Sandbox) -> list[str]:
+    """Files the model has added or changed outside the tests and outside the repository's top
+    folder (where scratch scripts go). Used only for the halfway reminder."""
+    res = sandbox.run("cd /work/repo && git status --porcelain --untracked-files=all", 60)
+    out = []
+    for line in (res.output or "").splitlines():
+        path = line[3:].strip().split(" -> ")[-1].strip('"')
+        parts = path.split("/")
+        if len(parts) > 1 and not any("test" in p for p in parts):
+            out.append(path)
+    return out
 
 
 @dataclass
@@ -93,6 +130,7 @@ class AttemptResult:
             "tool_errors": sum(1 for u in self.tool_uses if u.get("error")),
             "test_runs": sum(1 for u in self.tool_uses if u.get("runs_tests")),
             "nudges": sum(1 for m in self.messages if m.get("role") == "user") - 1,
+            "halfway_reminder": any(m.get("content") == HALFWAY_REMINDER for m in self.messages),
             "finish_reasons": sorted({c["finish_reason"] for c in self.calls if c.get("finish_reason")}),
         }
 
@@ -148,7 +186,8 @@ def run_attempt(task_md: str, sandbox: Sandbox, client: ModelClient, limits: Lim
                              finished_at=_now(), tokens_cached=cached, tokens_reasoning=reasoning,
                              calls=calls, tool_uses=tool_uses, reasoning=thinking)
 
-    add({"role": "system", "content": SYSTEM_PROMPT})
+    add({"role": "system", "content": system_prompt(limits)})
+    reminded = False
     add({"role": "user", "content": task_md})
 
     while True:
@@ -198,7 +237,7 @@ def run_attempt(task_md: str, sandbox: Sandbox, client: ModelClient, limits: Lim
             add({"role": "user", "content": NUDGE})
             continue
 
-        for call in reply.tool_calls:
+        for i, call in enumerate(reply.tool_calls):
             if call.name == "finish":
                 add({"role": "tool", "tool_call_id": call.id, "content": "Finished."})
                 return done("finished", summary=finish_summary(call.arguments))
@@ -207,8 +246,20 @@ def run_attempt(task_md: str, sandbox: Sandbox, client: ModelClient, limits: Lim
             t_tool = time.monotonic()  # not `clock`: tests drive that one step by step
             output = run_tool(sandbox, call.name, call.arguments, limits.command_timeout_seconds)
             tool_uses.append(_tool_use(steps, call.name, call.arguments, output, time.monotonic() - t_tool))
-            add({"role": "tool", "tool_call_id": call.id,
-                 "content": truncate(output, limits.max_tool_output_chars)})
+            content = truncate(output, limits.max_tool_output_chars)
+            if i == len(reply.tool_calls) - 1:  # what is left, once per step, after its last tool
+                used = (clock() - start - waited()) / 60
+                content += "\n\n" + budget_line(steps, limits, used, cost)
+            add({"role": "tool", "tool_call_id": call.id, "content": content})
+
+        if not reminded and limits.max_steps >= 4 and steps >= limits.max_steps // 2:
+            reminded = True
+            try:
+                changed = changed_source_files(sandbox)
+            except Exception:  # noqa: BLE001  (a reminder is never worth ending the attempt)
+                changed = ["?"]
+            if not changed:
+                add({"role": "user", "content": HALFWAY_REMINDER})
 
 
 def _now() -> str:

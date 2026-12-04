@@ -397,9 +397,10 @@ def example_config():
     return yaml.safe_load((Path(__file__).parent.parent / "config.example.yaml").read_text())
 
 
-def test_the_example_config_runs_the_five_chosen_models_on_deepinfra_through_litellm():
+def test_the_example_config_runs_the_chosen_models_on_deepinfra_through_litellm():
     cfg = example_config()
-    assert cfg["run_models"] == ["gpt-oss-120b", "gemma-4-31b", "qwen3.8-27b", "qwen3.8-max", "glm-5.3"]
+    assert cfg["run_models"] == ["gpt-oss-120b", "gemma-4-31b", "qwen3.8-27b", "qwen3.8-max", "glm-5.3",
+                                 "claude-opus-5-5"]
     assert "qwen3.8-2.4t" not in cfg["models"]   # DeepInfra answers it with GLM-5.3 (checked 2026-12-03)
     assert cfg["task_builder"]["model"] in cfg["models"] and cfg["reporter"]["model"] in cfg["models"]
     for name in cfg["run_models"]:
@@ -420,6 +421,7 @@ def test_the_litellm_config_sends_each_model_to_deepinfra_under_its_deepinfra_id
     assert by_name["gpt-oss-20b"]["model"] == "openai/openai/gpt-oss-20b"   # task builder, reporter
     assert by_name["qwen3.8-max"]["model"] == "openai/Qwen/Qwen3.8-Max"
     assert by_name["glm-5.3"]["model"] == "openai/zai-org/GLM-5.3"
+    assert by_name["claude-opus-5-5"]["model"] == "openai/anthropic/claude-opus-5-5"
     # cached input priced where DeepInfra lists a cached price (not for Gemma)
     assert by_name["qwen3.8-max"]["cache_read_input_token_cost"] == 0.206 / 1e6
     assert "cache_read_input_token_cost" not in by_name["gemma-4-31b"]
